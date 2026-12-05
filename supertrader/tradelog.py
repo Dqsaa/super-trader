@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS runs (
     ticker TEXT, period TEXT, start_time TEXT, end_time TEXT, metrics TEXT);
 CREATE TABLE IF NOT EXISTS trades (
     id INTEGER PRIMARY KEY, run_id INTEGER REFERENCES runs(id), ticker TEXT,
-    entry_time TEXT, exit_time TEXT, qty INTEGER, entry_price REAL, exit_price REAL,
+    entry_time TEXT, exit_time TEXT, qty REAL, entry_price REAL, exit_price REAL,
     pnl REAL, fees REAL, slippage REAL, exit_reason TEXT);
 """
 

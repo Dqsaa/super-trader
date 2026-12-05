@@ -4,6 +4,7 @@ import copy
 import numpy as np
 import pandas as pd
 
+from supertrader.costs import buy_fees, sell_fees
 from supertrader.data import make_bars
 from supertrader.rails import make_rails
 
@@ -11,11 +12,22 @@ COSTS = {
     "fees": {"commission_per_trade": 0.0, "sec_fee_rate": 0.0000206, "taf_per_share": 0.000195,
              "taf_max_per_trade": 9.79, "cat_per_share": 0.000003},
     "slippage": {"base_pct": 0.10, "liquid_dollar_volume": 1e9, "max_liquidity_mult": 5.0, "edge_hour_mult": 1.5},
-    "account": {"cash_settlement": True, "tax_rate": 0.25, "flat_by_enabled": False},
+    # Whole shares by default here so the hand-checked share counts stay simple; fractional tests turn it on.
+    "account": {"cash_settlement": True, "tax_rate": 0.25, "flat_by_enabled": False, "fractional_shares": False},
 }
 SLIP = 0.001          # base slippage: what a liquid stock pays outside the first/last hour
 P = {"stop_pct": 2.0, "take_profit_pct": 4.0, "size_frac": 1.0}
 HOURS = ["09:30", "10:30", "11:30", "12:30", "13:30", "14:30", "15:30"]
+
+
+def stop_risk(price, stop_pct=2.0, max_loss=10.0):
+    """(loss per share at the stop, fee reserve), worked out the way the engine sizes a trade: the stop is
+    assumed to sell in the worst (first/last) hour, and the trade's biggest possible fees are kept out of the max loss."""
+    fill = price * (1 + SLIP)
+    stop = fill * (1 - stop_pct / 100)
+    risk = fill - stop * (1 - SLIP * COSTS["slippage"]["edge_hour_mult"])
+    most = max_loss / risk
+    return risk, buy_fees(most, COSTS["fees"]) + sell_fees(most, most * stop, COSTS["fees"])
 
 
 def costs(**account):

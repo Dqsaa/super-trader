@@ -22,21 +22,29 @@ def after_tax(ret, rate):
     return ret * (1 - rate) if ret > 0 else ret
 
 
+def affordable(n, fill, avail, fees, fractional):
+    """Shrink n so the shares plus the buy fee fit in `avail`. Returns (shares, fee).
+    One step is enough: fewer shares never cost a bigger fee."""
+    fee = C.buy_fees(n, fees)
+    if n * fill + fee > avail:
+        n = max(0, R.round_qty((avail - fee) / fill, fractional))
+        fee = C.buy_fees(n, fees)
+    return n, fee
+
+
 def buy_and_hold(o, c, slip, start, end, cfg, rails):
-    """The benchmark, with the same account, costs and taxes as the bots: buy whole shares with all
+    """The benchmark, with the same account, costs, share rules and taxes as the bots: buy with all
     cash above the buffer at the first open, sell at the last close. (Settlement can't bite here:
     there is only one sale, at the very end.) Returns the account's total return."""
-    budget = rails["budget"]
+    budget, fees, frac = rails["budget"], cfg["fees"], cfg["account"]["fractional_shares"]
     avail = budget * (1 - rails["cash_buffer_pct"] / 100)
     fill = o[start] * (1 + slip[start])
-    n = int(avail / fill)
-    while n and n * fill + C.buy_fees(n, cfg["fees"]) > avail:
-        n -= 1
+    n, fee = affordable(R.round_qty(avail / fill, frac), fill, avail, fees, frac)
     if n == 0:
         return 0.0
     value = n * c[end - 1] * (1 - slip[end - 1])
-    proceeds = value - C.sell_fees(n, value, cfg["fees"])
-    return (proceeds - n * fill - C.buy_fees(n, cfg["fees"])) / budget
+    proceeds = value - C.sell_fees(n, value, fees)
+    return (proceeds - n * fill - fee) / budget
 
 
 def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
@@ -57,10 +65,11 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
     o, h, l, c = (view[k].tolist() for k in ("open", "high", "low", "close"))
     day, minute, last_of_day = view["day"].tolist(), view["minute"].tolist(), view["last_of_day"].tolist()
     sl, ent, ext, times = slip.tolist(), enter.tolist(), exit_.tolist(), view["time"]
+    edge, edge_mult = view["edge"], cfg["slippage"]["edge_hour_mult"]   # only read when a trade opens
     intraday = view["intraday"]
 
     fees, acct = cfg["fees"], cfg["account"]
-    settle, flat_by = acct["cash_settlement"], acct["flat_by_enabled"]
+    settle, flat_by, frac = acct["cash_settlement"], acct["flat_by_enabled"], acct["fractional_shares"]
     stop_pct, tp_pct = params["stop_pct"] / 100, params["take_profit_pct"] / 100
     size_frac, rr = params["size_frac"], params["take_profit_pct"] / params["stop_pct"]
     budget = float(rails["budget"])
@@ -80,10 +89,12 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
     peak, max_dd = budget, 0.0
     trades, blocked = [], {}
     slip_paid = fees_paid = 0.0
-    overshoots = 0                # trades that lost more than max_loss (a gap jumped past the stop)
+    # Trades that lost more than max_loss. No rule can prevent these: a price gap past the stop, or exit
+    # slippage wider than estimated at entry because the stock's trading volume fell while the trade was open.
+    over = {"gap": 0, "slippage": 0}
 
     def close_position(i, raw, why):
-        nonlocal cash, unsettled_total, qty, slip_paid, fees_paid, overshoots
+        nonlocal cash, unsettled_total, qty, slip_paid, fees_paid
         fill = raw * (1 - sl[i])
         value = qty * fill
         fee = C.sell_fees(qty, value, fees)
@@ -97,7 +108,7 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
         if day[i] == day[entry_i]:
             daytrades.append(day[i])
         if pnl < -max_loss - 0.005:
-            overshoots += 1
+            over["gap" if why == "stop_gap" else "slippage"] += 1
         exit_slip = qty * raw * sl[i]
         slip_paid += exit_slip
         fees_paid += fee
@@ -141,15 +152,16 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
                 s = sl[i]
                 fill = o[i] * (1 + s)
                 stop = fill * (1 - stop_pct)
-                risk_share = fill - stop * (1 - s)     # loss per share if the stop fills, with slippage
-                n = R.size_entry(fill, risk_share, cash, rails, size_frac)
-                fee = C.buy_fees(n, fees)
-                while n and n * fill + fee > cash - buffer:
-                    n -= 1
-                    fee = C.buy_fees(n, fees)
+                worst = s if edge[i] else s * edge_mult     # slippage if the stop fills in the first/last hour
+                risk_share = fill - stop * (1 - worst)      # loss per share if the stop fills
+                most = max_loss / risk_share                # upper bound on shares, so the fees below are an upper bound
+                fee_res = C.buy_fees(most, fees) + C.sell_fees(most, most * stop, fees)
+                n = R.size_entry(fill, risk_share, cash, rails, size_frac, frac, fee_res)
+                n, fee = affordable(n, fill, cash - buffer, fees, frac)
+                trade_risk = n * risk_share + fee_res       # the most this entry can lose at its stop
                 daytrades[:] = [x for x in daytrades if d - x < 5]
                 pdt_count = trades_today + sum(1 for x in daytrades if x != d)
-                why = R.entry_block(rails, rr, n, n * fill, trades_today, risk_today, n * risk_share, pdt_count)
+                why = R.entry_block(rails, rr, n, n * fill, trades_today, risk_today, trade_risk, pdt_count)
                 if why:
                     blocked[why] = blocked.get(why, 0) + 1
                 else:
@@ -158,7 +170,7 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
                     entry_slip = n * o[i] * s
                     cash -= n * fill + fee
                     trades_today += 1
-                    risk_today += n * risk_share
+                    risk_today += trade_risk
                     slip_paid += entry_slip
                     fees_paid += fee
 
@@ -197,7 +209,8 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
         "max_drawdown": max_dd, "trades": len(trades),
         "win_rate": wins / len(trades) if trades else 0.0,
         "slippage_paid": slip_paid, "fees_paid": fees_paid, "costs_paid": slip_paid + fees_paid,
-        "blocked": blocked, "gap_overshoots": overshoots,
+        "blocked": blocked, "gap_overshoots": over["gap"], "slippage_overshoots": over["slippage"],
+        "worst_trade": min((t["pnl"] for t in trades), default=0.0),
     }, trades
 
 
@@ -250,6 +263,8 @@ def summarize(rows):
             "costs_paid": sum(r["costs_paid"] for r in rs),
             "beat_bh": sum(r["vs_bh_after_tax"] > 0 for r in rs),
             "gap_overshoots": sum(r["gap_overshoots"] for r in rs),
+            "slippage_overshoots": sum(r["slippage_overshoots"] for r in rs),
+            "worst_trade": min(r["worst_trade"] for r in rs),
             "blocked": blocked,
         }
     return out

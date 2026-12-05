@@ -1,7 +1,7 @@
 """Risk rails: the rules every bot must obey, read from trader/config.json (written by /trader-setup).
 
 Ported from the day-trader-skill pack so the backtest follows the same rules as the live tools:
-  - size_entry  <- trader-budget/size.py: whole shares = the smallest of four limits
+  - size_entry  <- trader-budget/size.py: shares = the smallest of four limits (whole, or fractional if enabled)
   - entry_block <- trader-risk/check.py: reward:risk, trades per day, PDT, order size, daily loss
 A strategy can choose to trade SMALLER than these limits (its size_frac gene), never bigger.
 The engine is long-only with no margin, and every strategy has a stop, so the pack's
@@ -61,19 +61,29 @@ def load_rails(path=os.path.join("trader", "config.json")):
         return make_rails(json.load(fh))
 
 
-def size_entry(fill, risk_per_share, cash, r, size_frac):
-    """Whole shares for one entry: the smallest of the pack's four limits, times the strategy's size gene.
+def round_qty(x, fractional):
+    """Shares, always rounded DOWN so no limit is ever exceeded: whole shares, or fractional shares
+    to the 9 decimal places Alpaca accepts."""
+    return math.floor(x * 1e9) / 1e9 if fractional else math.floor(x)
+
+
+def size_entry(fill, risk_per_share, cash, r, size_frac, fractional=False, fee_reserve=0.0):
+    """Shares for one entry: the smallest of the pack's four limits, times the strategy's size gene.
 
     fill:           the price we pay per share (slippage included)
-    risk_per_share: what one share loses if the stop fills (exit slippage included)
-    cash:           settled cash right now (unsettled sale proceeds can't be used)"""
+    risk_per_share: what one share loses if the stop fills (worst-case exit slippage included)
+    cash:           settled cash right now (unsettled sale proceeds can't be used)
+    fractional:     allow fractions of a share (Alpaca: DAY orders only, no brackets; see config/sim.json)
+    fee_reserve:    the most this trade's buy + sell fees can cost; kept out of the max loss so that
+                    a stop-out (without a gap) never loses more than max_loss_per_trade_usd in total.
+                    Stricter than the pack, which counts only (entry - stop) x shares."""
     limits = (
-        r["max_loss_per_trade_usd"] / risk_per_share,                    # max loss per trade
+        (r["max_loss_per_trade_usd"] - fee_reserve) / risk_per_share,    # max loss per trade
         r["budget"] * r["max_position_pct"] / 100 / fill,                # position cap
         (r["max_order_usd"] or math.inf) / fill,                         # max order
         (cash - r["budget"] * r["cash_buffer_pct"] / 100) / fill,        # cash above the buffer
     )
-    return max(0, int(min(limits) * size_frac))
+    return max(0, round_qty(min(limits) * size_frac, fractional))
 
 
 def entry_block(r, rr, qty, order_usd, trades_today, risk_today, new_risk, day_trades):

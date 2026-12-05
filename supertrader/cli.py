@@ -49,39 +49,50 @@ def pct(x):
     return f"{x:+.1%}"
 
 
-def print_report(rows, strategy, params, interval, sim):
-    acct = sim["account"]
+def usd(x):
+    return f"{'-' if x < 0 else '+'}${abs(x):,.2f}"
+
+
+def print_report(rows, strategy, params, interval, sim, rails):
+    acct, budget = sim["account"], rails["budget"]
+    on = lambda k: "ON" if acct[k] else "OFF"
     print(f"\n{strategy} on {interval} bars: " + " ".join(f"{k}={v:g}" for k, v in params.items()))
     print(f"Costs: slippage >= {sim['slippage']['base_pct']}%/side (wider for thin stocks and the first/last hour); "
           f"SEC/TAF/CAT fees (checked {sim['fees']['_checked_on']}).\n"
-          f"Cash account T+1 settlement: {'ON' if acct['cash_settlement'] else 'OFF'}. "
-          f"flat_by: {'ON' if acct['flat_by_enabled'] else 'OFF'}. Tax on profits: {acct['tax_rate']:.0%}. "
-          f"Buy & hold (B&H) pays the same costs and taxes.\n")
-    head = (f"{'':8}{'period':23}{'stocks':>6}{'return':>8}{'B&H':>10}{'vs B&H':>10}{'  | after tax':>13}{'B&H':>10}"
-            f"{'vs B&H':>10}{'maxDD':>7}{'trades':>7}{'win%':>6}{'costs':>11}{'beat B&H':>9}")
-    print(head)
-    summary = summarize(rows)
-    for g, s in summary.items():
-        print(f"{g:8}{s['start'][:10] + '..' + s['end'][:10]:23}{s['tickers']:>6}{pct(s['total_return']):>8}"
-              f"{pct(s['bh_return']):>10}{pct(s['vs_bh']):>10}{'  | ' + pct(s['after_tax_return']):>13}"
-              f"{pct(s['bh_after_tax_return']):>10}{pct(s['vs_bh_after_tax']):>10}{s['max_drawdown']:>7.1%}"
-              f"{s['trades']:>7}{s['win_rate']:>6.0%}{'$' + format(s['costs_paid'], ',.2f'):>11}"
-              f"{str(s['beat_bh']) + '/' + str(s['tickers']):>9}")
-    print("(returns and drawdown are averages per stock; 'beat B&H' counts stocks beating B&H after tax)")
-    for g, s in summary.items():
-        extra = []
+          f"Fractional shares: {on('fractional_shares')}. Cash account T+1 settlement: {on('cash_settlement')}. "
+          f"flat_by: {on('flat_by_enabled')}. Tax on profits: {acct['tax_rate']:.0%}.\n"
+          f"Each stock trades in its own ${budget:,.0f} paper account. $ = average result per account. "
+          f"Buy & hold (B&H) gets the same costs, share rules and taxes.")
+    for g, s in summarize(rows).items():
+        print(f"\n{g.upper():8} {s['start'][:10]}..{s['end'][:10]}  {s['tickers']} stocks, {s['trades']} trades, "
+              f"win rate {s['win_rate']:.0%}, avg max drawdown {s['max_drawdown']:.1%}")
+        print(f"{'':16}{'before tax':>19}{'after ' + format(acct['tax_rate'], '.0%') + ' tax':>21}")
+        for label, before, after in (("bot", s["total_return"], s["after_tax_return"]),
+                                     ("buy & hold", s["bh_return"], s["bh_after_tax_return"]),
+                                     ("bot - B&H", s["vs_bh"], s["vs_bh_after_tax"])):
+            print(f"  {label:14}{pct(before):>8}{usd(before * budget):>11}{pct(after):>10}{usd(after * budget):>11}")
+        print(f"  costs paid ${s['costs_paid'] / s['tickers']:,.2f} per account; "
+              f"beat B&H after tax on {s['beat_bh']}/{s['tickers']} stocks")
         if s["blocked"]:
-            extra.append("entries blocked by rails: " + ", ".join(f"{k} {v}" for k, v in sorted(s["blocked"].items())))
-        if s["gap_overshoots"]:
-            extra.append(f"{s['gap_overshoots']} trades lost more than the max loss (price gapped past the stop)")
-        if extra:
-            print(f"{g}: " + "; ".join(extra))
-    print(f"\nPer stock, newest period (test + holdout):\n{'':8}{'return':>8}{'B&H':>8}{'after tax':>10}"
-          f"{'B&H tax':>9}{'maxDD':>7}{'trades':>7}{'win%':>6}")
+            print("  entries blocked by rails: " + ", ".join(f"{k} {v}" for k, v in sorted(s["blocked"].items())))
+        if s["gap_overshoots"] or s["slippage_overshoots"]:
+            print(f"  lost more than the ${rails['max_loss_per_trade_usd']:g} max loss: {s['gap_overshoots']} trades when "
+                  f"the price gapped past the stop, {s['slippage_overshoots']} by cents\n  (exit slippage wider than "
+                  f"estimated at entry: the stock's volume fell). Worst single trade: {usd(s['worst_trade'])}")
+    print(f"\nPer stock, newest period (test + holdout), on ${budget:,.0f}:\n{'':8}{'bot':>8}{'$':>10}{'after tax':>11}"
+          f"{'| B&H':>9}{'after tax':>11}{'| maxDD':>8}{'trades':>7}{'win%':>6}")
     for r in sorted((r for r in rows if r["group"] != "train"), key=lambda r: -r["vs_bh_after_tax"]):
         tag = " (holdout)" if r["group"] == "holdout" else ""
-        print(f"{r['ticker']:8}{pct(r['total_return']):>8}{pct(r['bh_return']):>8}{pct(r['after_tax_return']):>10}"
-              f"{pct(r['bh_after_tax_return']):>9}{r['max_drawdown']:>7.1%}{r['trades']:>7}{r['win_rate']:>6.0%}{tag}")
+        print(f"{r['ticker']:8}{pct(r['total_return']):>8}{usd(r['total_return'] * budget):>10}"
+              f"{usd(r['after_tax_return'] * budget):>11}{pct(r['bh_return']):>9}"
+              f"{usd(r['bh_after_tax_return'] * budget):>11}{r['max_drawdown']:>8.1%}{r['trades']:>7}"
+              f"{r['win_rate']:>6.0%}{tag}")
+    print(f"\nHow this scales: the % carries over to a bigger account only if the rails grow with it. Yours are "
+          f"fixed dollars\n(${rails['max_loss_per_trade_usd']:g} max loss per trade, ${rails['max_daily_loss_usd']:g} a "
+          f"day), so on $10,000 with the same rails a bot would risk the same ${rails['max_loss_per_trade_usd']:g} a "
+          f"trade and make\nabout the same dollars (a 10x smaller %). Scale the rails with the budget (here "
+          f"{rails['max_loss_per_trade_usd'] / budget:.0%} and {rails['max_daily_loss_usd'] / budget:.0%}) and, "
+          f"with fractional shares, the % stays about the same.")
     print("\n" + WARNING)
 
 
@@ -95,7 +106,7 @@ def cmd_backtest(a, sim):
     params = check_params(a.strategy, parse_params(a.params))
     bars, ref = load_data(a.tickers or universe(sim), a.interval)
     rows = evaluate(bars, ref, a.strategy, params, sim, rails, set(sim["universe"]["holdout"]), sim["train_frac"])
-    print_report(rows, a.strategy, params, a.interval, sim)
+    print_report(rows, a.strategy, params, a.interval, sim, rails)
     if not a.no_log:
         n = tradelog.save(rows, a.strategy, params, a.interval)
         print(f"\nSaved {len(rows)} runs and {n} trades to {tradelog.DB}")

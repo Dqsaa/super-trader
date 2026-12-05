@@ -24,7 +24,16 @@
   "account": {
     "cash_settlement": true,
     "tax_rate": 0.25,
-    "flat_by_enabled": false
+    "flat_by_enabled": false,
+    "fractional_shares": true,
+    "_fractional_checked_on": "2026-12-04",
+    "_fractional_rules": [
+      "Alpaca fractional orders: market, limit, stop and stop-limit only, time_in_force DAY only (no GTC), long only, qty up to 9 decimals, $1 minimum. https://docs.alpaca.markets/docs/fractional-trading (updated 2026-11-24)",
+      "No bracket/OCO for fractional qty (whole shares only: day-trader-skill trader-budget/trader-risk, checked against Alpaca's MCP server 2026-10-20). Alpaca also rejects a second sell order that exceeds the position, so a fractional position can rest only ONE exit order.",
+      "So a live bot holding fractions must: keep a DAY stop order at the broker (re-placed every morning) and watch the take-profit itself, sending a market sell when it is reached.",
+      "The backtest already models exits that way: stop fills at stop minus slippage (or the open after a gap), take-profit fills at target MINUS slippage (a market order on the touch, not a limit's price or better).",
+      "Assumes every basket ticker is fractionable on Alpaca (all are large caps / major ETFs); verify with GET /v2/assets/{symbol} -> fractionable once Alpaca keys exist."
+    ]
   },
   "universe": {
     "etfs": ["SPY", "QQQ", "IWM", "DIA", "XLF", "XLE", "XLV", "TLT"],

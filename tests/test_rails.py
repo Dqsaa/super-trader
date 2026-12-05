@@ -1,7 +1,7 @@
 """The risk rails from trader/config.json must hold for every bot, whatever its genes say."""
 import pytest
 
-from helpers import P, SLIP, bars, costs, day, flat, rails
+from helpers import P, bars, costs, day, flat, rails, stop_risk
 from supertrader.backtest import run_backtest
 from supertrader.rails import make_rails
 
@@ -9,13 +9,13 @@ QUARTERS = [f"{h:02d}:{m:02d}" for h in range(10, 13) for m in (0, 15, 30, 45)] 
 
 
 def test_max_loss_per_trade_sets_the_size():
-    # Fill 100.1, stop 2% below = 98.098, which sells at 98.098 x 0.999. Risk per share ~2.1 -> 4 shares for $10.
+    # Fill 100.1, stop 2% below = 98.098. Sized as if the stop sells in the worst hour (98.098 x 0.9985),
+    # with the trade's fees (~$0.04) kept out of the $10: ~2.15 a share -> 4 whole shares.
     b = bars(flat(day("2025-03-03")), enter=[1])
     _, trades = run_backtest(b, "scripted", P, costs(), rails())
-    fill = 100 * (1 + SLIP)
-    risk = fill - fill * 0.98 * (1 - SLIP)
-    assert trades[0]["qty"] == int(10 / risk) == 4
-    assert trades[0]["qty"] * risk <= 10
+    risk, fees = stop_risk(100.0)
+    assert trades[0]["qty"] == int((10 - fees) / risk) == 4
+    assert trades[0]["qty"] * risk + fees <= 10
 
 
 def test_size_gene_can_only_shrink_the_size():

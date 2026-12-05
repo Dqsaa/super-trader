@@ -1,6 +1,7 @@
 """Strategies as DNA.
 
 A strategy = a signal function + a schema of "genes": name -> (type, min, max, default).
+Types: "int", "float", or "bool" (an on/off switch, min 0 and max 1).
 Part 2's genetic algorithm only needs the schema to create, mutate and breed strategies:
 pick random values inside the ranges, nudge them, or mix two parents' values.
 
@@ -34,7 +35,9 @@ def ma_cross(bars, p):
 
 
 def dip_buy(bars, p):
-    """Mean reversion: buy when price is unusually far below its average (z-score), sell once it recovers."""
+    """Mean reversion: buy when price is unusually far below its average (z-score), sell once it recovers.
+    Math limit: over n bars the last bar's z-score is always between -sqrt(n-1) and +sqrt(n-1) (Samuelson's
+    inequality), so with lookback 5 an exit_z of 2 or more can never fire: the bot only sells at its stop/target."""
     c, n = bars["close"], p["lookback"]
     with np.errstate(divide="ignore", invalid="ignore"):
         z = (c - sma(c, n)) / rolling_std(c, n)
@@ -44,31 +47,36 @@ def dip_buy(bars, p):
 # Genes every strategy carries: its own exits and position size (the rails still cap the size).
 COMMON = {
     "stop_pct": ("float", 0.5, 15.0, 3.0),          # stop-loss, % below the entry fill
-    "take_profit_pct": ("float", 0.5, 40.0, 6.0),   # take-profit, % above the entry fill
+    "take_profit_pct": ("float", 0.5, 100.0, 6.0),  # take-profit, % above the entry fill
+    "take_profit_on": ("bool", 0, 1, True),         # False: no take-profit (sells only at the stop or the signal)
     "size_frac": ("float", 0.1, 1.0, 1.0),          # fraction of the biggest size the rails allow
 }
 
 STRATEGIES = {
     "ma_cross": {"signals": ma_cross, "genes": {
-        "fast": ("int", 2, 50, 10),
-        "slow": ("int", 5, 200, 40),
+        "fast": ("int", 2, 150, 10),
+        "slow": ("int", 5, 500, 40),
         **COMMON}},
     "dip_buy": {"signals": dip_buy, "genes": {
-        "lookback": ("int", 5, 100, 20),
+        "lookback": ("int", 5, 400, 20),
         "entry_z": ("float", -4.0, -0.5, -2.0),
-        "exit_z": ("float", -1.0, 2.0, 0.0),
+        "exit_z": ("float", -1.0, 4.0, 0.0),
         **COMMON}},
 }
 
 
 def check_params(name, params):
-    """Fill missing genes with defaults, clip each into its range, round int genes. Unknown genes are an error."""
+    """Fill missing genes with defaults, clip each into its range, round int genes, make switches True/False.
+    Unknown genes are an error."""
     genes = STRATEGIES[name]["genes"]
     unknown = set(params) - set(genes)
     if unknown:
         raise ValueError(f"unknown params for {name}: {sorted(unknown)}; valid: {sorted(genes)}")
     out = {}
     for g, (kind, lo, hi, default) in genes.items():
+        if kind == "bool":
+            out[g] = bool(params.get(g, default))
+            continue
         v = min(max(float(params.get(g, default)), lo), hi)
         out[g] = int(round(v)) if kind == "int" else v
     return out
@@ -76,8 +84,9 @@ def check_params(name, params):
 
 def random_params(name, rng):
     """A random strategy of this type: every gene uniform inside its range (rng = numpy Generator)."""
-    return {g: int(rng.integers(lo, hi + 1)) if kind == "int" else float(rng.uniform(lo, hi))
-            for g, (kind, lo, hi, _) in STRATEGIES[name]["genes"].items()}
+    draw = {"int": lambda lo, hi: int(rng.integers(lo, hi + 1)), "float": lambda lo, hi: float(rng.uniform(lo, hi)),
+            "bool": lambda lo, hi: bool(rng.integers(0, 2))}
+    return {g: draw[kind](lo, hi) for g, (kind, lo, hi, _) in STRATEGIES[name]["genes"].items()}
 
 
 def describe(name, p, interval="1h"):
@@ -93,7 +102,7 @@ def describe(name, p, interval="1h"):
                 f"{span(p['lookback'])} (an unusually big dip), and sells once it is back to {side(p['exit_z'])} that average.")
     else:
         what = f"{name}."
-    rr = p["take_profit_pct"] / p["stop_pct"]
-    return (f"{what}\nEvery trade has a stop-loss {p['stop_pct']:.1f}% below the buy price and a take-profit "
-            f"{p['take_profit_pct']:.1f}% above it (reward:risk {rr:.1f}), and uses {p['size_frac']:.0%} of the "
-            f"biggest position the risk rails allow.")
+    tp = (f"a take-profit {p['take_profit_pct']:.1f}% above it (reward:risk {p['take_profit_pct'] / p['stop_pct']:.1f})"
+          if p.get("take_profit_on", True) else "no take-profit (it sells only at the stop or on its sell signal)")
+    return (f"{what}\nEvery trade has a stop-loss {p['stop_pct']:.1f}% below the buy price and {tp}, and uses "
+            f"{p['size_frac']:.0%} of the biggest position the risk rails allow.")

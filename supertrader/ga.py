@@ -45,11 +45,15 @@ def initial_population(size, species, rng, fixed=None):
 def mutate(species, params, rng, rate, sigma, fixed=None):
     """Each gene, with probability `rate`, gets a random nudge: a bell-curve draw whose spread is
     sigma x the gene's range (sigma 0.1 on stop_pct's 0.5..15 range = a typical nudge of ~1.5).
-    check_params then clips it back into the range and rounds whole-number genes."""
+    check_params then clips it back into the range and rounds whole-number genes.
+    An on/off switch has only two values, so its "nudge" is a flip with probability sigma."""
     out = dict(params)
-    for g, (_, lo, hi, _) in STRATEGIES[species]["genes"].items():
+    for g, (kind, lo, hi, _) in STRATEGIES[species]["genes"].items():
         if rng.random() < rate:
-            out[g] = out[g] + rng.normal(0.0, sigma * (hi - lo))
+            if kind == "bool":
+                out[g] = out[g] != (rng.random() < sigma)
+            else:
+                out[g] = out[g] + rng.normal(0.0, sigma * (hi - lo))
     return check_params(species, out | _fixed(species, fixed))
 
 

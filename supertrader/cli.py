@@ -1,5 +1,5 @@
-"""Command line:  python -m supertrader download | backtest | bench | evolve | resume | show-champion | final-test
-(add -h to any for help)."""
+"""Command line:  python -m supertrader download | backtest | bench | evolve | resume | show-champion | sensitivity |
+compare | final-test (add -h to any for help)."""
 import argparse
 import datetime
 import json
@@ -10,7 +10,7 @@ from collections import Counter
 
 import numpy as np
 
-from . import data, evolve, ga, tradelog
+from . import agree, data, evolve, ga, tradelog
 from .backtest import evaluate, run_backtest, split_points, summarize
 from .rails import load_rails
 from .strategies import STRATEGIES, check_params, describe, random_params
@@ -275,37 +275,139 @@ def final_test_report(state, bars, peek, peek_run):
     return "\n".join(L), scores
 
 
-def compare_seeds(states):
+def sensitivities(states, train, processes=1):
+    """Gene sensitivity of each run's champion (see agree.py), every nudged bot scored in one go."""
+    fixed = states[0]["sim"]["evolution"].get("fixed_genes")
+    jobs = []                                   # (champion index, gene or None for the champion itself, step, bot)
+    for i, s in enumerate(states):
+        sp, params = s["champion"]["strategy"], s["champion"]["params"]
+        jobs.append((i, None, None, {"strategy": sp, "params": params}))
+        jobs += [(i, g, step, {"strategy": sp, "params": p}) for g, step, p in agree.nudges(sp, params, fixed)]
+    evolve.score_bots(states[0], [j[3] for j in jobs], train, processes)
+    return [agree.sensitivity(next(b for k, g, _, b in jobs if k == i and g is None),
+                              [(g, step, b) for k, g, step, b in jobs if k == i and g is not None])
+            for i in range(len(states))]
+
+
+def sensitivity_text(state, sens):
+    """One champion's gene sensitivity as a table (training + validation only)."""
+    ch = state["champion"]
+    L = [f"GENE SENSITIVITY of run {state['run_id']}'s champion ({ch['strategy']}), training + validation only",
+         f"Fitness: training {rr(sens['fitness'])}, validation {rr(sens['val'])}. Each column moves ONE gene by a share "
+         f"of its range;\nthe rows show its new value and how much fitness changed (R). A gene matters if a move "
+         f"changes training fitness\nby at least {agree.MATTERS}R. 'edge' = the gene is already at the end of its range.",
+         f"\n{'gene':16}{'value':>9}       " + "".join(f"{s:>+10.0%}" for s in agree.STEPS) + f"{'biggest':>10}  matters?"]
+    for g, d in sens["genes"].items():
+        yes = "yes" if d["biggest"] >= agree.MATTERS else "no"
+        if "flip" in d["steps"]:
+            new, dt, dv = d["steps"]["flip"]
+            L.append(f"{g:16}{d['value']:>9g}   flip to {new:g}: training {dt:+.3f}, validation {dv:+.3f}"
+                     f"{'':>4}{d['biggest']:>10.3f}  {yes}")
+            continue
+        row = lambda k, f: "".join(f"{f(d['steps'][s][k]):>10}" if s in d["steps"] else f"{'edge':>10}"
+                                   for s in agree.STEPS)
+        L += [f"{g:16}{d['value']:>9.4g}   to  " + row(0, lambda x: format(x, ".4g")),
+              f"{'':25}train" + row(1, lambda x: format(x, "+.3f")) + f"{d['biggest']:>10.3f}  {yes}",
+              f"{'':25}val  " + row(2, lambda x: format(x, "+.3f"))]
+    return "\n".join(L)
+
+
+def compare_seeds(states, train, processes=1):
     """Do the champions of runs with different seeds agree? If evolution keeps finding the same idea from
     different random starts, that's a good sign (not proof). If each seed finds a different 'best' bot, each
-    one is probably fitted to noise."""
+    one is probably fitted to noise. Training + validation only."""
     ch = [s["champion"] for s in states]
-    fixed = states[0]["sim"]["evolution"].get("fixed_genes") or {}
+    sim, budget = states[0]["sim"], states[0]["rails"]["budget"]
+    fixed, tax = sim["evolution"].get("fixed_genes") or {}, sim["account"]["tax_rate"]
+    bars = {s: d["bars"] for s, d in train.items()}
+    show = lambda p: genes_text({g: v for g, v in p.items() if g not in fixed})
+
+    def money(sp, params):
+        """Validation, after tax, average per account: (bot, buy & hold over the same period and stocks)."""
+        rows = evolve.period_rows(states[0], bars, sp, params, ("validation",))["validation"]
+        return tuple(float(np.mean([r[k] for r in rows])) for k in ("after_tax_return", "bh_after_tax_return"))
+
+    sens = sensitivities(states, train, processes)
+    count = Counter(c["strategy"] for c in ch)
+    effects = {sp: agree.gene_effects([s for s, c in zip(sens, ch) if c["strategy"] == sp]) for sp in count}
+    important = {sp: {g for g, x in e.items() if x >= agree.MATTERS} for sp, e in effects.items()}
+    groups = agree.clusters(ch, important)
+    vals = [c["val"] for c in ch]
+    odd = agree.score_outliers(vals)
+    alone = {g[0] for g in groups if len(g) == 1} if len(groups[0]) >= 2 else set()
+    letter = {i: chr(65 + k) for k, g in enumerate(groups) for i in g}
+    cash = [money(c["strategy"], c["params"]) for c in ch]
+
     L = [f"SEEDS COMPARISON ({len(states)} runs, {'hourly' if states[0]['interval'] == '1h' else 'daily'} bars, "
          f"training + validation only)",
-         f"{'seed':>6}{'gens':>6}  {'champion':10}{'train':>9}{'val':>9}  genes"]
-    for s, c in zip(states, ch):
-        L.append(f"{s['seed']:>6}{s['gen']:>6}  {c['strategy']:10}{rr(c['fitness']):>9}{rr(c['val']):>9}  "
-                 + genes_text({g: v for g, v in c["params"].items() if g not in fixed}))
-    top, n = Counter(c["strategy"] for c in ch).most_common(1)[0]
-    same = [c["params"] for c in ch if c["strategy"] == top]
-    genes = {g: spec for g, spec in STRATEGIES[top]["genes"].items() if g not in fixed}
-    spread = {g: (max(p[g] for p in same) - min(p[g] for p in same)) / (hi - lo) for g, (_, lo, hi, _) in genes.items()}
-    vals = [c["val"] for c in ch]
-    sign = "all positive" if min(vals) > 0 else "all negative" if max(vals) < 0 else "mixed"
-    L += [f"\nSpecies: {n} of {len(ch)} champions are {top}.",
-          f"Gene spread among the {top} champions (max - min, as % of each gene's range; under 15% = they agree):\n  "
-          + ", ".join(f"{g} {x:.0%}" for g, x in spread.items()),
-          f"Validation scores: {rr(min(vals))} to {rr(max(vals))} ({sign}; similar = within 0.10R)."]
-    genes_agree = n > 1 and float(np.median(list(spread.values()))) <= 0.15
-    if n == len(ch) and genes_agree and max(vals) - min(vals) <= 0.10:
-        L.append("VERDICT: the champions agree (same species, similar genes, similar validation scores): evolution "
-                 "keeps finding\nthe same idea from different random starts. A good sign, not proof.")
-    elif n == len(ch) and genes_agree:
-        L.append("VERDICT: same species and similar genes, but their validation scores differ: partly agree.")
-    else:
-        L.append("VERDICT: the champions disagree: different seeds found different 'best' bots, so each one is "
-                 "probably fitted\nto noise in the training data.")
+         f"Validation money = average per ${budget:,.0f} account after {tax:.0%} tax. Buy & hold over the same "
+         f"validation period and stocks: {pct(cash[0][1])} ({usd(cash[0][1] * budget)}).",
+         f"{'':38}{'validation after tax':>31}",
+         f"{'seed':>6}{'gens':>6}  {'champion':10}{'train':>9}{'val':>9}{'bot %':>9}{'bot $':>11}{'vs B&H $':>11}"
+         f"  cluster  genes"]
+    for i, (s, c) in enumerate(zip(states, ch)):
+        bot, bh = cash[i]
+        L.append(f"{s['seed']:>6}{s['gen']:>6}  {c['strategy']:10}{rr(c['fitness']):>9}{rr(c['val']):>9}"
+                 f"{pct(bot):>9}{usd(bot * budget):>11}{usd((bot - bh) * budget):>11}  "
+                 f"{letter[i] + ('*' if i in odd | alone else ''):7}  {show(c['params'])}")
+    if odd | alone:
+        L.append("  * = outlier (see below)")
+
+    L.append(f"\nWHICH GENES MATTER: the biggest change in training fitness when one gene of a champion moves by up to "
+             f"{max(agree.STEPS):.0%} of its range\n(median over that species' champions; at least {agree.MATTERS}R = "
+             f"matters; the others are ignored when grouping). Details: python -m supertrader sensitivity <run>")
+    for sp, n in count.most_common():
+        e = sorted(effects[sp].items(), key=lambda kv: -kv[1])
+        fmt = lambda gs: ", ".join(f"{g} {x:.2f}R" for g, x in gs) or "none"
+        L.append(f"  {sp} ({n} champion{'s' * (n > 1)}): matter: {fmt([x for x in e if x[0] in important[sp]])}"
+                 f" | ignored: {fmt([x for x in e if x[0] not in important[sp]])}")
+
+    L.append(f"\nCLUSTERS: champions of one species whose genes that matter all lie within {agree.GENE_TOL:.0%} of "
+             f"each gene's range of each other.\nConsensus bot = the median of each gene over the cluster.")
+    cons = [{"strategy": ch[g[0]]["strategy"], "params": agree.consensus(ch[g[0]]["strategy"], [ch[i]["params"] for i in g])}
+            for g in groups if len(g) > 1]
+    evolve.score_bots(states[0], cons, train)
+    for k, g in enumerate(groups):
+        v = sorted(vals[i] for i in g)
+        L.append(f"  {letter[g[0]]}  {len(g)} {ch[g[0]]['strategy']} (seed{'s' * (len(g) > 1)} "
+                 f"{', '.join(str(states[i]['seed']) for i in g)}): validation {rr(v[0])}"
+                 + (f" to {rr(v[-1])}" if len(g) > 1 else ""))
+        if len(g) > 1:
+            b = cons.pop(0)
+            bot, bh = money(b["strategy"], b["params"])
+            L += [f"     consensus bot: {show(b['params'])}",
+                  f"     consensus scores: training {rr(b['fitness'])}, validation {rr(b['val'])}; validation after tax "
+                  f"{pct(bot)} ({usd(bot * budget)}, vs buy & hold {usd((bot - bh) * budget)})"]
+
+    top = count.most_common(1)[0][0]
+    core = [c["params"] for i, c in enumerate(ch) if c["strategy"] == top and i not in odd | alone]
+    spec = STRATEGIES[top]["genes"]
+    gap = {g: (max(p[g] for p in core) - min(p[g] for p in core)) / (spec[g][2] - spec[g][1])
+           for g in spec if g in important[top]}
+    if len(core) > 1:
+        fmt = lambda ok: ", ".join(f"{g} {x:.1%}" for g, x in gap.items() if (x <= agree.GENE_TOL) == ok) or "none"
+        L.append(f"Across the {len(core)} {top} champions (outliers left out), spread of each gene that matters "
+                 f"(max - min, % of its range):\n  agree (<= {agree.GENE_TOL:.0%}): {fmt(True)}\n  disagree: {fmt(False)}")
+
+    notes = [f"seed {states[i]['seed']}: " + " and ".join(filter(None, [
+        "alone in its cluster" if i in alone else "",
+        f"validation {rr(vals[i])} is far from the median {rr(float(np.median(vals)))}" if i in odd else ""]))
+        for i in sorted(odd | alone)]
+    if notes:
+        L.append("\nOUTLIERS (flagged, not allowed to flip the verdict; a suspiciously high score deserves an audit "
+                 "before any trust):\n  " + "\n  ".join(notes))
+    main, why = groups[0], agree.verdict(groups, vals, odd)
+    k, n = len(main), len(ch)
+    L.append({"agree": f"VERDICT: the champions agree: {k} of {n} fall in cluster {letter[main[0]]} (same species, "
+                       f"similar genes that matter, similar validation\nscores). Evolution keeps finding the same idea "
+                       f"from different random starts. A good sign, not proof.",
+              "partly": f"VERDICT: partly agree: {k} of {n} share the genes that matter (cluster {letter[main[0]]}), but "
+                        f"their validation scores differ\n(the middle half spans more than {agree.VAL_TOL}R).",
+              "split": f"VERDICT: split: the champions form {sum(len(g) > 1 for g in groups)} different groups, none "
+                       f"with {agree.MAIN_SHARE:.0%} of them: evolution found several\ndifferent 'best' ideas, so none "
+                       f"of them is clearly the one.",
+              "disagree": "VERDICT: the champions disagree: different seeds found different 'best' bots, so each one is "
+                          "probably fitted\nto noise in the training data."}[why])
     return "\n".join(L)
 
 
@@ -373,8 +475,23 @@ def run_all(dirs, train, processes, overrides):
     return True
 
 
-def print_seeds(group):
-    text = compare_seeds([evolve.load_state(d) for d in group_dirs(group)])
+def train_of(state):
+    """A run's training data, rebuilt from the cache with its frozen settings. Refuses if the cache changed."""
+    s = state["sim"]
+    bars, _ = load_data(normal_tickers(s), state["interval"])
+    train = evolve.training_data(bars, state["cuts"], s["universe"]["holdout"], state["rails"]["blocked"])
+    if evolve.fingerprint(train) != state["fingerprint"]:
+        raise SystemExit("The cached data changed since this run started (a new download?), so its scores would no "
+                         "longer match.\nStart a new run with: python -m supertrader evolve")
+    return train
+
+
+def print_seeds(group, train, processes=1):
+    states = [s for s in map(evolve.load_state, group_dirs(group)) if s["champion"]]
+    if len(states) < 2:
+        raise SystemExit("A batch needs at least 2 runs with a champion to compare.")
+    print(f"\nComparing {len(states)} champions (gene sensitivity: a few hundred bots on training data)...")
+    text = compare_seeds(states, train, processes)
     path = os.path.join(RUNS, f"{group}-seeds.txt")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text + "\n")
@@ -407,7 +524,7 @@ def cmd_evolve(a, sim):
           f"{sim['evolution']['patience']} generations.\nTrain {cuts['start'][:10]}..{cuts['val'][:10]}, validation "
           f"..{cuts['test'][:10]}. Test dates and held-out stocks stay hidden (see final-test). Ctrl+C stops.")
     if run_all(dirs, train, procs, {}) and group:
-        print_seeds(group)
+        print_seeds(group, train, procs)
 
 
 def cmd_resume(a, sim):
@@ -415,15 +532,10 @@ def cmd_resume(a, sim):
     state = evolve.load_state(run_dir_of(a.run))
     dirs = group_dirs(state["group"]) if state["group"] else [run_dir_of(a.run)]
     overrides = {k: v for k, v in (("max_generations", a.generations), ("hours", a.hours)) if v}
-    s = state["sim"]
-    bars, _ = load_data(normal_tickers(s), state["interval"])
-    train = evolve.training_data(bars, state["cuts"], s["universe"]["holdout"], state["rails"]["blocked"])
-    if evolve.fingerprint(train) != state["fingerprint"]:
-        raise SystemExit("The cached data changed since this run started (a new download?), so its scores would no "
-                         "longer match.\nStart a new run with: python -m supertrader evolve")
+    train = train_of(state)
     print(f"Resuming with {procs} workers.")
     if run_all(dirs, train, procs, overrides) and state["group"]:
-        print_seeds(state["group"])
+        print_seeds(state["group"], train, procs)
 
 
 def cmd_show_champion(a, sim):
@@ -434,6 +546,20 @@ def cmd_show_champion(a, sim):
             print(fh.read())
     else:
         print(champion_text(state))
+
+
+def cmd_sensitivity(a, sim):
+    state = evolve.load_state(run_dir_of(a.run))
+    if not state["champion"]:
+        raise SystemExit("This run has no champion yet.")
+    print(sensitivity_text(state, sensitivities([state], train_of(state), workers(a, sim))[0]))
+
+
+def cmd_compare(a, sim):
+    state = evolve.load_state(run_dir_of(a.run))
+    if not state["group"]:
+        raise SystemExit("This run isn't part of an `evolve --seeds N` batch, so there's nothing to compare.")
+    print_seeds(state["group"], train_of(state), workers(a, sim))
 
 
 def cmd_final_test(a, sim):
@@ -491,9 +617,18 @@ def main(argv=None):
     s = sub.add_parser("show-champion", help="a run's champion and its training/validation scores")
     s.add_argument("run", nargs="?", help="run id or folder (default: the newest in data/runs)")
 
+    g = sub.add_parser("sensitivity", help="nudge each gene of a run's champion and show how fitness changes (train/val)")
+    g.add_argument("run", nargs="?", help="run id or folder (default: the newest in data/runs)")
+    g.add_argument("--workers", "--processes", dest="workers", type=int, help=w_help)
+
+    c = sub.add_parser("compare", help="redo the seeds comparison of a --seeds batch (clusters, outliers, consensus)")
+    c.add_argument("run", nargs="?", help="any run id or folder of the batch (default: the newest in data/runs)")
+    c.add_argument("--workers", "--processes", dest="workers", type=int, help=w_help)
+
     f = sub.add_parser("final-test", help="score a run's champion on the test period and held-out stocks (logged)")
     f.add_argument("run", nargs="?", help="run id or folder (default: the newest in data/runs)")
 
     a = p.parse_args(argv)
     {"download": cmd_download, "backtest": cmd_backtest, "bench": cmd_bench, "evolve": cmd_evolve,
-     "resume": cmd_resume, "show-champion": cmd_show_champion, "final-test": cmd_final_test}[a.cmd](a, load_sim())
+     "resume": cmd_resume, "show-champion": cmd_show_champion, "sensitivity": cmd_sensitivity, "compare": cmd_compare,
+     "final-test": cmd_final_test}[a.cmd](a, load_sim())

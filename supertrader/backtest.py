@@ -70,8 +70,9 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
 
     fees, acct = cfg["fees"], cfg["account"]
     settle, flat_by, frac = acct["cash_settlement"], acct["flat_by_enabled"], acct["fractional_shares"]
-    stop_pct, tp_pct = params["stop_pct"] / 100, params["take_profit_pct"] / 100
-    size_frac, rr = params["size_frac"], params["take_profit_pct"] / params["stop_pct"]
+    tp_on = params.get("take_profit_on", True)          # off: the target is out of reach (infinite)
+    stop_pct, tp_pct = params["stop_pct"] / 100, params["take_profit_pct"] / 100 if tp_on else float("inf")
+    size_frac, rr = params["size_frac"], params["take_profit_pct"] / params["stop_pct"] if tp_on else float("inf")
     budget = float(rails["budget"])
     buffer = budget * rails["cash_buffer_pct"] / 100
     max_loss = rails["max_loss_per_trade_usd"]

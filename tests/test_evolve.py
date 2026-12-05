@@ -7,11 +7,11 @@ import numpy as np
 import pytest
 
 from helpers import P, bars, costs, day, rails, scramble_after, walk
-from supertrader import evolve, ga, tradelog
+from supertrader import agree, evolve, ga, tradelog
 from supertrader.backtest import run_backtest
-from supertrader.cli import compare_seeds, final_test_report, run_summary
+from supertrader.cli import compare_seeds, final_test_report, run_summary, sensitivities, sensitivity_text
 from supertrader.data import make_bars
-from supertrader.strategies import STRATEGIES
+from supertrader.strategies import STRATEGIES, check_params, dip_buy
 
 SPECIES = ["ma_cross", "dip_buy"]
 SIM = {**costs(fractional_shares=True), "train_frac": 0.7, "universe": {"holdout": ["HOLD"]},
@@ -78,7 +78,7 @@ def test_mutation_and_crossover_stay_inside_the_gene_ranges():
             wild = ga.mutate(sp, child, rng, rate=1.0, sigma=3.0)      # huge nudges: must be clipped back
             for g, (kind, lo, hi, _) in genes.items():
                 assert lo <= wild[g] <= hi
-                assert isinstance(wild[g], int) == (kind == "int")
+                assert type(wild[g]) is {"int": int, "float": float, "bool": bool}[kind]
 
 
 def test_crossover_never_mixes_two_species():
@@ -214,16 +214,73 @@ def test_evolves_on_daily_bars_too(tmp_path):
     assert all(len(d["bars"]["time"][0]) == 10 for d in evolve.training_data(data, state["cuts"], ["HOLD"]).values())
 
 
-def test_seed_comparison_says_whether_champions_agree():
-    def st(seed, fast, val):
-        return {"seed": seed, "gen": 9, "interval": "1h", "sim": SIM,
-                "champion": {"strategy": "ma_cross", "fitness": 0.1, "val": val,
-                             "params": {"fast": fast, "slow": 40, "stop_pct": 3.0, "take_profit_pct": 6.0, "size_frac": 1.0}}}
-    assert "champions agree" in compare_seeds([st(1, 10, 0.05), st(2, 11, 0.07), st(3, 10, 0.06)])
-    far = [st(1, 10, 0.05), st(2, 11, 0.07), dict(st(3, 10, 0.06), champion=dict(st(3, 10, 0.06)["champion"],
-           strategy="dip_buy", params={"lookback": 20, "entry_z": -2.0, "exit_z": 0.0, "stop_pct": 3.0,
-                                       "take_profit_pct": 6.0, "size_frac": 1.0}))]
-    assert "champions disagree" in compare_seeds(far)
+def champ(seed, val, sp="ma_cross", **genes):
+    return {"strategy": sp, "fitness": 0.1, "val": val, "params": check_params(sp, genes)}
+
+
+def test_clusters_ignore_genes_that_dont_matter_and_flag_outliers():
+    ch = [champ(1, 0.20, fast=10, slow=40), champ(2, 0.22, fast=12, slow=45), champ(3, 0.21, fast=11, slow=400),
+          champ(4, 1.10, fast=140, slow=40)]
+    matter = {"ma_cross": {"fast", "slow"}}
+    groups = agree.clusters(ch, matter)
+    assert groups == [[1, 0], [3], [2]]                    # slow=400 and fast=140 are each far from the rest
+    assert agree.clusters(ch, {"ma_cross": {"fast"}})[0] == [1, 2, 0]   # slow doesn't matter: seed 3 joins
+    assert agree.score_outliers([c["val"] for c in ch]) == {3}           # the lucky 1.10R
+    assert agree.verdict(groups, [c["val"] for c in ch], {3}) == "disagree"   # 2 of 4 together isn't enough
+    # One odd seed out of five can't flip the verdict: 4 of 5 in one cluster = agree.
+    five = [champ(i, 0.2 + i / 100, fast=10 + i, slow=40) for i in range(4)] + [champ(9, 1.5, sp="dip_buy")]
+    g = agree.clusters(five, {"ma_cross": {"fast", "slow"}, "dip_buy": set()})
+    assert len(g[0]) == 4 and agree.verdict(g, [c["val"] for c in five], {4}) == "agree"
+    assert agree.verdict(g, [0.0, 0.5, 0.0, 0.5, 1.5], set()) == "partly"     # same genes, scattered scores
+    assert agree.verdict([[0], [1], [2]], [0.1, 0.2, 0.3], set()) == "disagree"
+
+
+def test_consensus_bot_is_the_median_of_each_gene():
+    members = [check_params("ma_cross", dict(fast=f, slow=s, take_profit_on=on))
+               for f, s, on in ((10, 40, True), (13, 60, False), (20, 41, False))]
+    c = agree.consensus("ma_cross", members)
+    assert (c["fast"], c["slow"], c["take_profit_on"]) == (13, 41, False)
+    assert agree.consensus("ma_cross", members[:2])["take_profit_on"] is True      # a tie goes to the best member
+
+
+def test_nudges_move_one_gene_inside_its_range():
+    p = check_params("dip_buy", {"lookback": 5, "size_frac": 1.0})
+    for g, step, q in agree.nudges("dip_buy", p, {"size_frac": 1.0}):
+        assert [k for k in p if p[k] != q[k]] == [g]                   # exactly one gene changed
+        assert check_params("dip_buy", q) == q                         # still a valid bot
+    assert {s for g, s, _ in agree.nudges("dip_buy", p) if g == "lookback"} == {0.05, 0.15}   # at the minimum
+    assert "size_frac" not in {g for g, *_ in agree.nudges("dip_buy", p, {"size_frac": 1.0})}
+
+
+def test_lookback_5_can_never_reach_an_exit_z_of_2():
+    b = walk(200, 3)            # Samuelson: over n bars the last bar's z-score stays within +-sqrt(n - 1)
+    enter, exit_ = dip_buy(b, {"lookback": 5, "entry_z": -2.0, "exit_z": 2.0})
+    assert not enter.any() and not exit_.any()
+
+
+def test_sensitivity_and_seeds_report_use_training_data_only(tmp_path):
+    data = market()
+    states = []
+    for seed in (1, 2, 3):
+        state, train = start(data, seed=seed, gens=2)
+        states.append(evolve.evolve(state, str(tmp_path / str(seed)), train, db=str(tmp_path / "evo.sqlite"))[0])
+    sens = sensitivities(states[:1], train)[0]
+    assert sens["fitness"] == pytest.approx(states[0]["champion"]["fitness"])   # same score as during evolution
+    assert "size_frac" not in sens["genes"] and "matters?" in sensitivity_text(states[0], sens)
+    text = compare_seeds(states, train)
+    assert "CLUSTERS" in text and "VERDICT" in text and "vs B&H" in text
+    t = cut_index(data, "test")
+    changed = {s: scramble_after(b, t, 70 + i) for i, (s, b) in enumerate(data.items())}   # new test-period prices
+    assert compare_seeds(states, evolve.training_data(changed, states[0]["cuts"], ["HOLD"])) == text
+
+
+def test_an_old_checkpoint_gets_new_genes_with_their_defaults(tmp_path):
+    state = run(tmp_path, market(), gens=1)
+    for b in state["population"] + [state["champion"]]:
+        b["params"].pop("take_profit_on", None)            # as saved before the switch gene existed
+    evolve.save_state(str(tmp_path / "run"), state)
+    loaded = evolve.load_state(str(tmp_path / "run"))
+    assert all(b["params"]["take_profit_on"] is True for b in loaded["population"] + [loaded["champion"]])
 
 
 def test_ctrl_c_mid_generation_falls_back_to_the_last_checkpoint(tmp_path, monkeypatch):

@@ -30,6 +30,7 @@ import numpy as np
 from . import ga, tradelog
 from .backtest import run_backtest
 from .rails import make_rails
+from .strategies import check_params
 
 PERIODS = ("train", "validation", "test", "holdout")
 TRAIN_VAL = ("train", "validation")
@@ -112,6 +113,22 @@ def _score(bots, window, field, pool, procs):
         b[field] = f
 
 
+def score_bots(state, bots, train, processes=1):
+    """Set each bot's training fitness ("fitness") and validation score ("val") with the run's frozen settings,
+    in parallel when processes > 1. For reports after a run (gene sensitivity, consensus bots): training data only."""
+    sim, rails = state["sim"], make_rails(state["rails"])
+    pool = mp.get_context("spawn").Pool(processes, _worker_init, (train, sim, rails)) if processes > 1 else None
+    if pool is None:
+        _init(train, sim, rails)
+    try:
+        _score(bots, "train", "fitness", pool, processes)
+        _score(bots, "val", "val", pool, processes)
+    finally:
+        if pool:
+            pool.terminate()
+    return bots
+
+
 # ---- run state: everything needed to resume, saved as JSON after every generation -----------------------
 def new_state(run_id, sim, rails, cuts, fp, interval, seed, population, generations, hours, group=None):
     """A fresh run. group: shared by the runs of one `evolve --seeds N` batch (None for a single run)."""
@@ -142,6 +159,9 @@ def load_state(run_dir):
     if state.get("version") != VERSION:
         raise SystemExit(f"{run_dir} was made by an older version of the code (a different fitness), so it "
                          f"can't be resumed or tested. Start a new run.")
+    for b in state["population"] + state["hall_of_fame"] + [state["champion"] or {"strategy": None}]:
+        if b["strategy"]:      # a gene added since the run started gets its default (take_profit_on: on, as before)
+            b["params"] = check_params(b["strategy"], b["params"])
     return state
 
 

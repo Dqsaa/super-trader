@@ -10,9 +10,9 @@ FILL = 100 * (1 + SLIP)
 STOP, TARGET = FILL * 0.98, FILL * 1.04
 
 
-def trade(bar2):
+def trade(bar2, params=P):
     rows = [(T[0], 100, 100, 100, 100), (T[1], 100, 100, 100, 100), (T[2], *bar2), (T[3], 100, 100, 100, 100)]
-    m, trades = run_backtest(bars(rows, enter=[0]), "scripted", P, costs(), rails())
+    m, trades = run_backtest(bars(rows, enter=[0]), "scripted", params, costs(), rails())
     return m, trades[0]
 
 
@@ -45,3 +45,10 @@ def test_stop_only():
     _, t = trade((100, 100.5, 97, 98))
     assert t["reason"] == "stop"
     assert t["exit_price"] == pytest.approx(STOP * (1 - SLIP))
+
+
+def test_take_profit_switched_off_never_sells_at_a_target():
+    off = dict(P, take_profit_on=False)
+    for bar2 in ((100, 106, 99, 105), (110, 111, 109, 110)):      # touches the target / gaps right past it
+        _, t = trade(bar2, off)
+        assert t["reason"] == "end"                              # held to the end of the data instead

@@ -47,7 +47,9 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
     Indicators may use bars before `start` (that's the past, so it's allowed) but never bars at or
     after `end`: the strategy only ever sees bars[:end]."""
     end = len(bars["close"]) if end is None else end
-    view = {k: v[:end] if isinstance(v, np.ndarray) else v for k, v in bars.items()}
+    if end - start < 2:
+        raise ValueError(f"backtest window needs at least 2 bars, got start={start} end={end}")
+    view ={k: v[:end] if isinstance(v, np.ndarray) else v for k, v in bars.items()}
     enter, exit_ = STRATEGIES[strategy]["signals"](view, params)
     slip = C.slippage_pct(view["adv"], view["edge"], cfg["slippage"])
 

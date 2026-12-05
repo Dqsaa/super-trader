@@ -116,10 +116,12 @@ def clean(df, interval, ref=None):
         span = ref_days[(ref_days >= days.min()) & (ref_days <= days.max())].unique()
         rep["missing_days"] = int(len(span.difference(days.unique())))
     if interval == "1h":
-        per_day = df.groupby(days).size()
-        full = ref.groupby(ref.index.normalize()).size().reindex(per_day.index) if ref is not None else 7
-        short = per_day[per_day < full]
-        rep["short_days"] = [str(t.date()) for t in short.index]
+        # A full day has 7 bars. Early-close days (e.g. the day after Thanksgiving) run 9:30 to ~12:30 only;
+        # any other short day is a hole in Yahoo's data. (Not checked against SPY: SPY can have holes too.)
+        g = pd.Series(df.index.hour * 60 + df.index.minute, index=days).groupby(level=0)
+        early_close = (g.min() == 570) & (g.max() <= 750) & (g.size() >= 3)
+        short = (g.size() < 7) & ~early_close
+        rep["short_days"] = [str(t.date()) for t in short.index[short]]
     return df, rep
 
 
@@ -159,8 +161,9 @@ def download(tickers, cache=CACHE):
               f"| {_issues(rep_h)}\n{'':6} 1d {len(d):5} bars {d.index[0].date()}..{d.index[-1].date()} "
               f"| {_issues(rep_d)}")
     print("\nKey: off_grid = non-hourly ticks skipped; no_price/bad_price = rows skipped; fixed_ohlc = "
-          "high/low repaired;\n     jumps = one-bar moves > 25% (kept, check them); missing_days / "
-          "short_days = gaps vs SPY's calendar\n     (SPY's own short days are early closes).")
+          "high/low repaired;\n     jumps = one-bar moves > 25% (kept, check them); missing_days = days SPY "
+          "traded but this stock has no bars;\n     short_days = days with missing hourly bars (early closes "
+          "excluded). Backtests skip over the holes.")
 
 
 def make_bars(times, open_, high, low, close, volume, adv, intraday):

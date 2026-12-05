@@ -57,15 +57,15 @@ def print_report(rows, strategy, params, interval, sim):
           f"Cash account T+1 settlement: {'ON' if acct['cash_settlement'] else 'OFF'}. "
           f"flat_by: {'ON' if acct['flat_by_enabled'] else 'OFF'}. Tax on profits: {acct['tax_rate']:.0%}. "
           f"Buy & hold (B&H) pays the same costs and taxes.\n")
-    head = (f"{'':8}{'period':23}{'stocks':>6}{'return':>8}{'B&H':>8}{'vs B&H':>8}{'| after tax':>11}{'B&H':>8}"
-            f"{'vs B&H':>8}{'maxDD':>7}{'trades':>7}{'win%':>6}{'costs':>9}{'beat B&H':>9}")
+    head = (f"{'':8}{'period':23}{'stocks':>6}{'return':>8}{'B&H':>10}{'vs B&H':>10}{'  | after tax':>13}{'B&H':>10}"
+            f"{'vs B&H':>10}{'maxDD':>7}{'trades':>7}{'win%':>6}{'costs':>11}{'beat B&H':>9}")
     print(head)
     summary = summarize(rows)
     for g, s in summary.items():
         print(f"{g:8}{s['start'][:10] + '..' + s['end'][:10]:23}{s['tickers']:>6}{pct(s['total_return']):>8}"
-              f"{pct(s['bh_return']):>8}{pct(s['vs_bh']):>8}{'| ' + pct(s['after_tax_return']):>11}"
-              f"{pct(s['bh_after_tax_return']):>8}{pct(s['vs_bh_after_tax']):>8}{s['max_drawdown']:>7.1%}"
-              f"{s['trades']:>7}{s['win_rate']:>6.0%}{'$' + format(s['costs_paid'], ',.2f'):>9}"
+              f"{pct(s['bh_return']):>10}{pct(s['vs_bh']):>10}{'  | ' + pct(s['after_tax_return']):>13}"
+              f"{pct(s['bh_after_tax_return']):>10}{pct(s['vs_bh_after_tax']):>10}{s['max_drawdown']:>7.1%}"
+              f"{s['trades']:>7}{s['win_rate']:>6.0%}{'$' + format(s['costs_paid'], ',.2f'):>11}"
               f"{str(s['beat_bh']) + '/' + str(s['tickers']):>9}")
     print("(returns and drawdown are averages per stock; 'beat B&H' counts stocks beating B&H after tax)")
     for g, s in summary.items():
@@ -114,10 +114,13 @@ def _init(tickers, interval, sim, rails):
 def _job(genome):
     """One fitness evaluation: a genome backtested on the train period of every train stock."""
     strategy, params = genome
+    n = 0
     for bars in _W["bars"].values():
         a, cut, _ = split_points(bars["time"], _W["ref"], _W["sim"]["train_frac"])
-        run_backtest(bars, strategy, params, _W["sim"], _W["rails"], a, cut)
-    return len(_W["bars"])
+        if cut - a >= 2:          # a stock listed after the cut has no train period
+            run_backtest(bars, strategy, params, _W["sim"], _W["rails"], a, cut)
+            n += 1
+    return n
 
 
 def cmd_bench(a, sim):
@@ -143,7 +146,7 @@ def cmd_bench(a, sim):
     print(f"Benchmark: {a.interval} bars, {len(tickers)} train stocks, ~{bars_per} bars each, random genomes of {names}")
     print(f"  1 process : {single / t_single:8.0f} backtests/s  ({single} in {t_single:.1f}s)")
     print(f"  {procs} processes: {multi / t_multi:7.0f} backtests/s  ({multi} in {t_multi:.1f}s)"
-          f"  = {multi / t_multi / len(tickers):.1f} genomes/s scored on all {len(tickers)} stocks")
+          f"  = {len(genomes) / t_multi:.1f} genomes/s, each scored on every train stock")
 
 
 def main(argv=None):

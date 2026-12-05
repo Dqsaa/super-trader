@@ -43,7 +43,7 @@ def test_fair_ratios_are_ratios_of_averages():
 def test_backtest_command_hides_test_and_holdout_unless_peek_and_logs_every_peek(monkeypatch, capsys):
     data = {s: walk(150, i) for i, s in enumerate(["AAA", "BBB", "HOLD"])}
     sim = {**costs(), "train_frac": 0.7, "universe": {"holdout": ["HOLD"]}, "rails_pct_of_budget": {},
-           "evolution": {"fitness": {"r_cap": 5.0, "min_trades": 3, "few_trades_penalty": 3.0}}}
+           "evolution": {"val_frac": 0.25, "fitness": {"r_cap": 5.0, "min_trades": 3, "few_trades_penalty": 3.0}}}
     sim["fees"]["_checked_on"] = "today"
     peeks = []
     monkeypatch.setattr(cli, "load_data", lambda tickers, interval: (data, data["AAA"]["time"]))

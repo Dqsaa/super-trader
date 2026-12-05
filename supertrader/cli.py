@@ -151,7 +151,8 @@ def cmd_backtest(a, sim):
         total, this = tradelog.count_final_tests("backtest", tradelog.DB)
         text = (f"PEEK #{total + 1} overall (#{this + 1} with the backtest command): this report shows the test period "
                 f"and the held-out\nstocks. Logged in {tradelog.DB} (table evo_final_tests), like final-test.\n" + text)
-        scores = peek_scores([r for r in rows if r["group"] == "test"], [r for r in rows if r["group"] == "holdout"], sim)
+        scores = peek_scores([r for r in rows if r["group"] == "test"], [r for r in rows if r["group"] == "holdout"],
+                             evolve.with_window(sim, evolve.cut_times(ref, sim)))      # the same fitness as evolution
         tradelog.log_final_test("backtest", {"strategy": a.strategy, "params": params}, evolve.VERSION, scores, text,
                                 tradelog.DB)
     print(text)
@@ -263,8 +264,10 @@ def results_tables(state, ch, de, periods):
     L.append(f"  fitness = the typical (median) stock's average profit per trade, in units of the money that trade "
              f"risked (R),\n  after costs and {tax:.0%} tax"
              + (f", each trade counted at most +{cap:g}R" if cap is not None else "")
-             + f", minus a penalty of up to {fit['few_trades_penalty']:g}R under {fit['min_trades']} trades.\n"
-             f"  +0.10R = the average trade earned 10% of what it risked.")
+             + f", minus a penalty of up to {fit['few_trades_penalty']:g}R under {fit['min_trades']} trades"
+             + (f"\n  per {fit['min_trades_days']} days (the training window; shorter windows need proportionally fewer)"
+                if fit.get("min_trades_days") else "")
+             + ".\n  +0.10R = the average trade earned 10% of what it risked.")
     for label, k, bk in (("MONEY, BEFORE TAX", "total_return", "bh_return"),
                          (f"MONEY, AFTER {tax:.0%} TAX", "after_tax_return", "bh_after_tax_return")):
         L.append(f"\n{label:20}{'champion':>21}{'default genes':>21}{'buy & hold':>21}")

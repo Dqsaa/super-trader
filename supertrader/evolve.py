@@ -47,6 +47,14 @@ def cut_times(ref, sim):
             "test": str(ref[int(n * train)])}
 
 
+def with_window(sim, cuts):
+    """A copy of sim whose fitness settings know how long the training window is (calendar days): min_trades is
+    for a window that long, shorter windows (validation, test) need proportionally fewer trades."""
+    d = lambda k: datetime.date.fromisoformat(cuts[k][:10])
+    fit = sim["evolution"]["fitness"] | {"min_trades_days": (d("val") - d("start")).days}
+    return sim | {"evolution": sim["evolution"] | {"fitness": fit}}
+
+
 def windows(times, cuts):
     """(start, val, test, end) bar indexes for one stock."""
     s, v, t = (int(np.searchsorted(times, cuts[k])) for k in ("start", "val", "test"))
@@ -135,6 +143,7 @@ def score_bots(state, bots, train, processes=1):
 def new_state(run_id, sim, rails, cuts, fp, interval, seed, population, generations, hours, group=None):
     """A fresh run. group: shared by the runs of one `evolve --seeds N` batch (None for a single run)."""
     rng = np.random.default_rng(seed)
+    sim = with_window(sim, cuts)
     return {"version": VERSION, "run_id": run_id, "group": group,
             "created": datetime.datetime.now().isoformat(timespec="seconds"),
             "interval": interval, "seed": seed, "population_size": population,
@@ -171,9 +180,10 @@ def fitness_label(state):
     """Which fitness a run uses, from its frozen settings, e.g. 'fitness v3 (R capped at +5R per trade, ...)'.
     Fitness numbers of runs with different versions can't be compared."""
     fit = state["sim"]["evolution"]["fitness"]
-    cap = fit.get("r_cap")
+    cap, days = fit.get("r_cap"), fit.get("min_trades_days")
     return (f"fitness v{state['version']} (R {'not capped' if cap is None else f'capped at +{cap:g}R per trade'}, "
-            f"few-trades penalty up to {fit['few_trades_penalty']:g}R under {fit['min_trades']} trades)")
+            f"few-trades penalty up to {fit['few_trades_penalty']:g}R under {fit['min_trades']} trades"
+            + (f" per {days} days, scaled to each window's length)" if days else ")"))
 
 
 def stop_reason(state):

@@ -10,6 +10,8 @@ The timeline for every bar i (this ordering is what prevents lookahead):
                    know which came first, so we assume the stop (the worst case).
   close of bar i : the strategy looks at bars 0..i and decides what to do at bar i+1's open.
 """
+import datetime
+
 import numpy as np
 
 from . import costs as C
@@ -227,6 +229,8 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
         "worst_trade": min((t["pnl"] for t in trades), default=0.0),
         "expectancy_r": exp_r, "expectancy_r_after_tax": after_tax(exp_r, tax),
         "rs": [t["r"] for t in trades],          # each trade's R, for the fitness (which caps big ones)
+        "days": (datetime.date.fromisoformat(str(times[end - 1])[:10])
+                 - datetime.date.fromisoformat(str(times[start])[:10])).days,    # calendar length of the window
         # Exposure, measured at bar closes over the whole window (out of the market counts as 0% invested).
         "time_in_market": bars_in / (end - start), "avg_invested": invested / (end - start),
         "bh_time_in_market": 1.0, "bh_avg_invested": bh_inv, "bh_max_drawdown": bh_dd,

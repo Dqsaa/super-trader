@@ -118,10 +118,13 @@ def fitness(rows, fit, tax):
                      Each trade counts at most +r_cap: one +40% move on a 1.3% stop (~+28R) can't carry a bot.
                      Losses aren't capped (a gap past the stop can cost more than 1R).
                      - few_trades_penalty x the shortfall below min_trades (too little evidence: a few lucky trades)
+                     min_trades is for a window as long as the training window (min_trades_days calendar days);
+                     a shorter window (validation, test) needs proportionally fewer, so the same trading pace
+                     gets the same penalty everywhere (validation is 1/3 as long: 10 -> 3.3 trades).
     The bot's fitness is the MEDIAN of those, so one lucky stock can't carry it. R doesn't depend on position
     size, so a bot can't score better just by betting smaller.
     Example: +0.30R on a stock with 5 trades, min_trades 10, penalty 3R -> 0.30 - 3.0 x 0.5 = -1.20R.
-    Fitness v2 runs have no r_cap in their frozen settings: no cap, so they score exactly as before."""
+    Fitness v2 runs have no r_cap or min_trades_days in their frozen settings: they score exactly as before."""
     if not rows:
         raise ValueError("no training stocks to score on")
     cap = fit.get("r_cap")
@@ -129,7 +132,8 @@ def fitness(rows, fit, tax):
 
     def stock(m):
         exp = float(np.mean([min(r, cap) for r in m["rs"]])) if m["rs"] else 0.0
-        return after_tax(exp, tax) - fit["few_trades_penalty"] * max(0.0, 1 - len(m["rs"]) / fit["min_trades"])
+        need = fit["min_trades"] * (m["days"] / fit["min_trades_days"] if fit.get("min_trades_days") else 1.0)
+        return after_tax(exp, tax) - fit["few_trades_penalty"] * (max(0.0, 1 - len(m["rs"]) / need) if need > 0 else 0.0)
     return float(np.median([stock(m) for m in rows]))
 
 

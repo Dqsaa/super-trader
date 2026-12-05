@@ -110,6 +110,13 @@ def test_fitness_is_the_median_stock_with_a_few_trades_penalty():
     assert ga.fitness([{"rs": [0.4] * 10}], fit, TAX) == pytest.approx(0.4 * (1 - TAX))        # profits are taxed
 
 
+def test_shorter_windows_need_proportionally_fewer_trades():
+    fit = {"r_cap": 5.0, "min_trades": 9, "few_trades_penalty": 3.0, "min_trades_days": 300}
+    assert ga.fitness([{"rs": [1.0] * 3, "days": 100}], fit, 0.0) == pytest.approx(1.0)    # same pace in 1/3 the time
+    assert ga.fitness([{"rs": [1.0] * 3, "days": 300}], fit, 0.0) == pytest.approx(1.0 - 3.0 * (1 - 3 / 9))
+    assert ga.fitness([{"rs": [], "days": 0}], fit, 0.0) == 0.0                # a zero-length window can't demand trades
+
+
 def test_one_huge_winner_counts_at_most_r_cap():
     fit = {"r_cap": 5.0, "min_trades": 10, "few_trades_penalty": 3.0}
     rs = [28.0] + [-1.0] * 9                       # the lookback=5 outlier's shape: one +40% move on a tight stop
@@ -193,8 +200,11 @@ def test_run_summary_shows_training_data_only_and_final_test_shows_everything(tm
     data = market()
     state, train = start(data, gens=2)
     state, why = evolve.evolve(state, str(tmp_path / "r"), train, db=str(tmp_path / "evo.sqlite"))
-    ch, fit = state["champion"], SIM["evolution"]["fitness"]
-    assert "fitness v3 (R capped at +5R per trade, few-trades penalty up to 3R under 3 trades)" in run_summary(state, train, why)
+    ch, fit = state["champion"], state["sim"]["evolution"]["fitness"]      # the run's frozen settings
+    days = state["sim"]["evolution"]["fitness"]["min_trades_days"]          # the training window's calendar length
+    assert days == (np.datetime64(state["cuts"]["val"][:10]) - np.datetime64(state["cuts"]["start"][:10])).astype(int)
+    assert (f"fitness v3 (R capped at +5R per trade, few-trades penalty up to 3R under 3 trades per {days} days, "
+            f"scaled to each window's length)") in run_summary(state, train, why)
     summary = run_summary(state, train, why)
     assert "\n  validation " in summary and "\n  test " not in summary and "holdout" not in summary
     rows = evolve.period_rows(state, data, ch["strategy"], ch["params"])

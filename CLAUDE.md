@@ -40,16 +40,16 @@ Read this file first on any new machine: it is the project's memory.
 | `supertrader/costs.py` | slippage model (liquidity + first/last hour, never below base) and SEC/TAF/CAT fees |
 | `supertrader/rails.py` | loads `trader/config.json` (+ the % rails from sim.json); sizing (pack's 4 limits) and entry checks (pack's rules) |
 | `supertrader/strategies.py` | strategies as DNA: signal function + gene schema (type int/float/bool, min, max, default); `ma_cross`, `dip_buy`; `take_profit_on` switch; `describe` (genes in plain English) |
-| `supertrader/backtest.py` | `run_backtest` (pure function), buy & hold benchmark, train/test/holdout `evaluate`, `summarize` |
+| `supertrader/backtest.py` | `run_backtest` (pure function; also exposure: time in market, share invested; each trade's R; window days), buy & hold benchmark (return, drawdown, share invested), train/test/holdout `evaluate` (test/holdout only with `peek=True`), `exposure` (fair ratios vs B&H), `summarize` |
 | `supertrader/ga.py` | Part 2's genetic algorithm as pure functions: random bots, mutation, crossover, tournament, species seats, `next_generation`, `fitness`, diversity, hall of fame |
 | `supertrader/evolve.py` | Part 2's run loop: train/validation/test cut dates, `training_data` (the only data evolution sees), spawn pool, JSON checkpoint every generation, early stop, CSV + SQLite logs, `period_rows` (test/holdout only for final-test) |
-| `supertrader/tradelog.py` | SQLite (`data/trades.sqlite`) for the dashboard: backtest runs + trades; evolution runs, generations, species, hall of fame |
+| `supertrader/tradelog.py` | SQLite (`data/trades.sqlite`) for the dashboard: backtest runs + trades; evolution runs (with `fitness_version`), generations, species, hall of fame; every peek in `evo_final_tests` (final-test on a champion or consensus bot, `backtest --peek`) |
 | `supertrader/agree.py` | do seeds agree? pure functions: gene nudges + sensitivity, which genes matter, clusters, outliers, consensus bot, verdict |
-| `supertrader/cli.py` | `download`, `backtest`, `bench`, `evolve`, `resume`, `show-champion`, `sensitivity`, `compare`, `final-test`; backtest report, run summary (train/val), final-test report, seeds comparison (clusters, outliers, consensus bots, validation $ vs B&H) |
+| `supertrader/cli.py` | `download`, `backtest`, `bench`, `evolve`, `resume`, `show-champion`, `sensitivity`, `compare`, `final-test` (`--consensus X`); backtest report (train only unless `--peek`), run summary (train/val), final-test report, seeds comparison (clusters, outliers, consensus bots, validation $ vs B&H); exposure table in every report |
 | `config/sim.json` | fees (with sources + date checked), slippage, settlement/tax/flat_by/fractional switches (with Alpaca's fractional rules), loss rails as % of budget, evolution settings, basket, holdout, train_frac |
-| `data/runs/<run id>/` | one evolution run: `checkpoint.json`, `generations.csv`, `hall_of_fame.json`, `summary.txt` (train/val), `final_test_<n>.txt` (gitignored). A `--seeds` batch also writes `data/runs/<batch>-seeds.txt` |
+| `data/runs/<run id>/` | one evolution run: `checkpoint.json`, `generations.csv`, `hall_of_fame.json`, `summary.txt` (train/val), `final_test_<n>.txt` (gitignored). A `--seeds` batch (or `compare`) also writes `data/runs/<batch>-seeds.txt` and `<batch>-consensus.json` (the consensus bots `final-test --consensus` reads) |
 | `trader/config.json` | the user's risk rails (gitignored; recreate with `/trader-setup` on each machine) |
-| `tests/` | cost math, lookahead, rails, gap fills, same-bar worst case, take-profit off, settlement, fractional shares, trade log; evolution (gene ranges, reproducibility, no test/holdout leak, train-only fitness, resume, Ctrl+C, old checkpoints); agreement (clusters, outliers, consensus, nudges, report uses training data only) |
+| `tests/` | cost math, lookahead, rails, gap fills, same-bar worst case, take-profit off, settlement, fractional shares, trade log; evolution (gene ranges, reproducibility, no test/holdout leak, train-only fitness, resume, Ctrl+C, old checkpoints); agreement (clusters, outliers, consensus, nudges, report uses training data only); fitness v3 (R cap, penalty, window scaling, v2 still loads, no mixing); exposure + B&H drawdown; backtest hides test/holdout unless `--peek` (logged); final-test of a consensus bot |
 
 ## How to run
 Setup (Windows, Git Bash):
@@ -63,20 +63,22 @@ python3 -m venv .venv && source .venv/bin/activate && pip install -r requirement
 On a new machine also create `trader/config.json` (`/trader-setup`, or copy it over with scp) and run `download`
 (the data cache is gitignored).
 ```bash
-python -m pytest                                   # all tests (~2 s)
+python -m pytest                                   # all tests (~4 s)
 python -m supertrader download                     # 1h (~2.9 years) + daily (full history) bars, prints data-quality report
-python -m supertrader backtest --strategy ma_cross # default genes, 1h bars, whole basket; saves to data/trades.sqlite
+python -m supertrader backtest --strategy ma_cross # default genes, 1h bars, whole basket, TRAIN period only; saves to data/trades.sqlite
+python -m supertrader backtest --strategy ma_cross --peek   # also test + held-out stocks: logged as a peek (like final-test)
 python -m supertrader backtest --strategy dip_buy --params lookback=30,entry_z=-2.5,stop_pct=4 --tickers AAPL,KO
 python -m supertrader backtest --strategy ma_cross --interval 1d --params fast=20,slow=100,stop_pct=8,take_profit_pct=20
 python -m supertrader bench                        # backtests/second, 1 process vs all cores
-python -m supertrader evolve --generations 20      # short evolution run (~25 s): training + validation summary
+python -m supertrader evolve --generations 20      # short evolution run (~30 s): training + validation summary
 python -m supertrader evolve --seeds 5 --hours 8   # 5 runs (seeds 42-46), 1.6 h cap each, then "do the champions agree?"
 python -m supertrader evolve --bars daily          # evolve on daily bars (train 1993-2010, validation 2010-2016)
 python -m supertrader resume                       # continue the newest run, or the rest of its --seeds batch
 python -m supertrader show-champion                # newest run's champion with training + validation scores
 python -m supertrader sensitivity <run id>         # nudge each champion gene +-5%/+-15% of its range: which genes matter (train/val)
 python -m supertrader compare <run id>             # redo a --seeds batch's comparison (any run of the batch; ~6 s for 10)
-python -m supertrader final-test <run id>          # THE ONLY way to see test + held-out scores; logged as a peek
+python -m supertrader final-test <run id>          # THE ONLY way to see an evolved bot's test + held-out scores; logged as a peek
+python -m supertrader final-test <run id> --consensus A   # the same for cluster A's consensus bot of that run's batch (run compare first)
 ```
 Evolution options: `--population` (200), `--generations` (50, or no limit with `--hours`), `--hours` (total, split
 evenly between seeds), `--seed` (42), `--seeds` (1), `--bars` (hourly/daily), `--workers` (default `evolution.workers` in
@@ -106,7 +108,8 @@ Windows note: `python3` was made to work by copying `python.exe` to `python3.exe
   fractional ON costs ~7% more CPU per backtest (548 vs 590 per CPU-second) because every stock now trades.
 - Evolution (2026-12-05, 14 processes): hourly (train ~1.5 years x 32 stocks) 200 bots ~1.0 s/generation,
   1,000 bots ~5 s; daily (train 1993-2010 x 29 stocks) 200 bots ~2 s, 1,000 bots ~9 s. With early stopping
-  (patience 50) a 200-bot hourly run ended after 52 generations (~1 min).
+  (patience 50) a 200-bot hourly run ended after 52 generations (~1 min). With `--workers 8` (cooler):
+  200 bots hourly ~1.4-1.5 s/generation (2026-12-05, after the exposure stats were added).
 - Pi 5 not measured yet (expect several times slower: 4 slower cores).
 
 ## Known limitations
@@ -145,10 +148,15 @@ Benchmark comparison and taxes
 - Buy & hold pays the same slippage, fees, share rules (fractional or whole) and taxes, but invests ~90% of the account with no stop; bots under the $10 max-loss rail hold far smaller positions, so they lag B&H in rising markets by construction.
 - Taxes: one flat rate on the whole period's net profit; losses get no tax benefit; no per-year taxes, wash-sale rule, or carryforward.
 Evolution (Part 2)
-- Fitness = median over stocks of (after-tax expectancy in R - few-trades penalty). R = a trade's profit / the money
+- Fitness v3 (2026-12-05) = median over stocks of (after-tax expectancy in R, each trade counted at most +r_cap = +5R,
+  minus a few-trades penalty of up to 3R: 3R x the shortfall below min_trades). R = a trade's profit / the money
   it risked at entry (its max loss at the stop, incl. worst-hour slippage and fees), so a plain stop-out is about
-  -1R and a gap past the stop can be worse. Tax is applied to each stock's average R (taxed if positive, no refund
-  if negative), not per trade. R ignores position size (that was the point: the old fitness let bots win by
+  -1R and a gap past the stop can be worse (losses aren't capped). Tax is applied to each stock's average R (taxed if
+  positive, no refund if negative), not per trade. min_trades (10) is for a window as long as the training window
+  (each run freezes that length as `min_trades_days`, 559 days hourly); each backtest window needs min_trades x its
+  calendar days / min_trades_days (validation ~3.3, test ~6). Without that, the 6-month validation exam was mostly
+  penalty (20-generation check: +0.37R expectancy, -0.58R score) and picked frequent traders. Per-stock calendar days,
+  so on daily bars a stock listed mid-training needs fewer training trades than one with the full 17 years. R ignores position size (that was the point: the old fitness let bots win by
   betting $16), so it also ignores that tight-stop trades are capped by the 75% position limit (smaller risk).
   size_frac is fixed at 1 during evolution (`fixed_genes`).
 - Median R and average money can disagree in sign (2026-12-05 champion: train +0.099R but -$7.88 after tax on
@@ -157,11 +165,11 @@ Evolution (Part 2)
   generations, the more exams, the more luck. Only test and holdout are honest, and they're one ~10-month period
   (hourly). The validation exam is noisy (~8 trades per stock in ~6 months), and one lucky early champion can
   end a run 50 generations later (it happened: champion from gen 2, stopped at gen 52).
-- R rewards tight stops with far targets: one +40% move on a 1.3% stop is about +28R, while the few-trades penalty
-  is at most 1R. That's how the lookback=5 outliers scored +1.1R on validation (audit 2026-12-05: not a code bug;
+- (Fixed by fitness v3's +5R cap and 3R penalty; history:) R rewarded tight stops with far targets: one +40% move
+  on a 1.3% stop is about +28R, while the v2 few-trades penalty was at most 1R. That's how the lookback=5 outliers scored +1.1R on validation (audit 2026-12-05: not a code bug;
   its hourly score rests on ~10 of 762 training trades, and its validation profit is almost all positions still open
   at the window's end; it's in the market 86% of the time, i.e. mostly buy & hold with a stop, and it still made
-  less money than buy & hold). The fitness itself is unchanged; capping R per trade or scoring vs B&H is open.
+  less money than buy & hold). Under v3 that bot's training shape (one +28R, nine -1R) scores -0.40R instead of +1.90R.
 - Every champion so far loses to buy & hold in money on validation (hourly ~-$105, daily ~-$1,100 per $1,000):
   1%-risk positions are small. The seeds report shows this per champion.
 - dip_buy math limit (Samuelson): over n bars |z| <= sqrt(n-1), so lookback 5 can't go past +-2: exit_z >= 2 turns
@@ -180,16 +188,26 @@ Evolution (Part 2)
   absolute terms. stop_pct stays >= 0.5% although a third of the hourly hall of fame sits there: tighter stops are
   at cost level and only inflate R. A switch flips with probability mutation_sigma when it mutates.
   Older checkpoints load with `take_profit_on` = on (their old behavior); their champions came from the old ranges.
-- The Part 1 `backtest` command prints test + holdout for ANY genes and isn't logged as a peek: don't use it on
-  evolved or consensus genes (use `final-test`).
+- The Part 1 `backtest` command shows the train period only (its train = evolution's train + validation). `--peek`
+  adds test + holdout and is logged in `evo_final_tests` (run_id 'backtest'), counted in the same peek total.
+  Its peek scores use the current config's fitness, not a run's frozen one.
 - Daily bars: stocks listed after the validation cut (META, DOW, MRNA) have no training data and are skipped
   everywhere, including final-test. Train 1993-2010 spans very different markets from the test (2016-2026).
-- Checkpoints carry a version: runs made before the R fitness (version 1) can't be resumed or final-tested.
+- Checkpoints carry the fitness version (`evolve.VERSION`, now 3; every report prints it, SQLite has `fitness_version`).
+  Version 1 (money fitness) can't be loaded. Version 2 runs (no R cap, penalty 1R, no window scaling) still load,
+  resume and final-test with their own frozen settings, labeled v2; the comparison refuses to mix versions.
+  Fitness numbers of different versions can't be compared (the overnight batches are v2).
 - Species seats: each species keeps >= 25% of the population; the other 50% follow the top 20% bots' species mix.
   Two species with 5-6 genes each is a small search space: a few thousand bots already cover most of it.
 - Resume refuses if the cached training data changed (fingerprint). Cut dates are frozen in the checkpoint.
   Reproducibility is per machine: PC vs Pi floats could differ in the last bits (not checked).
 - Ctrl+C: the recovery logic is tested (fake interrupt), the real Windows console signal with a pool wasn't.
+- Exposure stats are measured at bar closes: a trade opened and closed inside one bar counts as 0% time in the market.
+  "Invested" averages over every bar (0 while out), so per $ invested = return / that average. Ratios are of
+  averages over accounts (not averages of ratios), after tax, and not annualized: compare bot vs B&H over the same
+  window, not across windows of different length. Return/maxDD uses each account's max drawdown on bar closes.
+- final-test of a consensus bot reads `<batch>-consensus.json` as of the last `compare`: resume the batch and the
+  letters/genes can change, so run `compare` again first. Its peeks are logged as `<batch>-consensus-<letter>`.
 
 ## Status / next steps
 - 2026-12-04: Part 1 done. 32 tests pass. Data for 40 tickers cached; ma_cross/dip_buy backtests run on 1h and 1d.
@@ -229,9 +247,17 @@ Evolution (Part 2)
   shows validation $ vs B&H. 64 tests pass. Re-run on the overnight batches (training/validation only):
   hourly "split": the 9 non-outliers agree on lookback (4%), exit_z (2%), stop (5%) but not entry_z (48%);
   daily "split": cluster A 5 seeds (fast ~20 / slow ~178), B 3 seeds (47/118); both lookback=5 bots flagged.
-- Next: (1) decide whether to change the fitness (cap R per trade, stronger few-trades penalty, or score vs B&H)
-  before more runs; that changes what "best" means (bump the checkpoint VERSION). (2) Overnight again with the
-  wider ranges: `python -m supertrader evolve --seeds 10 --population 1000 --hours 4 && python -m supertrader
-  evolve --seeds 10 --population 1000 --hours 4 --bars daily` (add `--workers 8` if the CPU runs hot).
-  (3) Only if a batch's verdict is "agree", `final-test` one bot from it (one peek; final-test takes a run's
-  champion, not a consensus bot yet). (4) Part 3 (NEAT).
+- 2026-12-05 (evening): fitness v3 (R capped at +5R per trade, few-trades penalty up to 3R, min_trades scaled to each
+  window's length; VERSION 3, v2 runs still load labeled v2); exposure stats + return per $ invested + return/maxDD
+  for bots and B&H in every report; Part 1 `backtest` hides test/holdout unless `--peek` (logged as a peek);
+  `final-test --consensus X`. 72 tests pass. Peek count still 0.
+  20-generation hourly check (200 bots, seed 42, v3, train/val only): champion = gen 10 dip_buy (lookback 125, entry
+  -0.94 sd, exit +2.25 sd, stop 3.0%, target 10.9%): train +0.178R, validation +0.354R; after tax per $1,000:
+  train +$13.06, validation +$18.87 (first champion positive in money on both; B&H +$120.52 / +$132.24). Exposure on
+  validation: in market 51%, 16% invested on average; per $ invested +11.5% vs B&H +14.6%; return/maxDD +0.50 vs
+  B&H +0.96. Wider stop than the v2 champion (3.0% vs 1.4%): the cap stopped rewarding tight stops. v2 and v3
+  fitness numbers aren't comparable.
+- Next: (1) overnight v3 batches with the wider ranges: `python -m supertrader evolve --seeds 10 --population 1000
+  --hours 4 --workers 8 && python -m supertrader evolve --seeds 10 --population 1000 --hours 4 --bars daily
+  --workers 8`. (2) Only if a batch's verdict is "agree", `final-test` one bot from it (a champion, or
+  `--consensus <letter>`; one peek). (3) Part 3 (NEAT).

@@ -58,7 +58,7 @@
     "hall_of_fame": 20,
     "val_frac": 0.25,
     "fitness": {
-      "_how": "Fitness v3. Per stock: after-tax expectancy in R (average profit per trade / money that trade risked, each trade counted at most +r_cap) minus few_trades_penalty (in R) x the shortfall below min_trades (0 trades = -3R, 5 trades = -1.5R, 9 = -0.3R); then the median over stocks. Each run freezes these settings, so changing them never changes an old run's scores.",
+      "_how": "Fitness v3. Per stock: after-tax expectancy in R (average profit per trade / money that trade risked, each trade counted at most +r_cap) minus few_trades_penalty (in R) x the shortfall below min_trades (0 trades = -3R, 5 trades = -1.5R, 9 = -0.3R). min_trades is for a window as long as the training window (each run stores its length as min_trades_days); shorter windows need proportionally fewer (validation ~3.3, test ~6). Then the median over stocks. Each run freezes these settings, so changing them never changes an old run's scores.",
       "r_cap": 5.0,
       "min_trades": 10,
       "few_trades_penalty": 3.0

@@ -18,7 +18,8 @@ SIM = {**costs(fractional_shares=True), "train_frac": 0.7, "universe": {"holdout
        "evolution": {"species": SPECIES, "min_species_share": 0.25, "top_frac": 0.2, "elites": 1, "tournament": 3,
                      "crossover_rate": 0.7, "mutation_rate": 0.3, "mutation_sigma": 0.1, "immigrants": 0.1,
                      "hall_of_fame": 5, "val_frac": 0.25, "fixed_genes": {"size_frac": 1.0}, "patience": None,
-                     "fitness": {"min_trades": 3, "few_trades_penalty": 1.0}}}
+                     "fitness": {"r_cap": 5.0, "min_trades": 3, "few_trades_penalty": 3.0}}}
+TAX = SIM["account"]["tax_rate"]
 DAYS = 150
 
 
@@ -100,11 +101,22 @@ def test_expectancy_is_profit_per_trade_in_units_of_risk():
 
 
 def test_fitness_is_the_median_stock_with_a_few_trades_penalty():
-    fit = SIM["evolution"]["fitness"]                     # min_trades 3, penalty 1R
-    ok = {"expectancy_r_after_tax": 0.10, "trades": 10}
-    assert ga.fitness([dict(ok, expectancy_r_after_tax=3.0), ok, ok, ok, ok], fit) == pytest.approx(0.10)  # lucky stock
-    assert ga.fitness([dict(ok, trades=0, expectancy_r_after_tax=0.0)], fit) == pytest.approx(-1.0)  # never traded
-    assert ga.fitness([dict(ok, trades=1, expectancy_r_after_tax=2.0)], fit) == pytest.approx(2.0 - 2 / 3)  # 1 lucky trade
+    fit = {"r_cap": 5.0, "min_trades": 10, "few_trades_penalty": 3.0}
+    ok = {"rs": [0.5, -0.5] * 5}                                           # 10 trades, average 0
+    assert ga.fitness([{"rs": [3.0] * 10}, ok, ok, ok, ok], fit, 0.0) == pytest.approx(0.0)     # one lucky stock
+    assert ga.fitness([{"rs": []}], fit, TAX) == pytest.approx(-3.0)                           # never traded: -3R
+    assert ga.fitness([{"rs": [1.0] * 5}], fit, 0.0) == pytest.approx(1.0 - 3.0 * 0.5)         # half the trades
+    assert ga.fitness([{"rs": [1.0] * 9}], fit, 0.0) == pytest.approx(1.0 - 3.0 * 0.1)         # nearly enough
+    assert ga.fitness([{"rs": [0.4] * 10}], fit, TAX) == pytest.approx(0.4 * (1 - TAX))        # profits are taxed
+
+
+def test_one_huge_winner_counts_at_most_r_cap():
+    fit = {"r_cap": 5.0, "min_trades": 10, "few_trades_penalty": 3.0}
+    rs = [28.0] + [-1.0] * 9                       # the lookback=5 outlier's shape: one +40% move on a tight stop
+    assert ga.fitness([{"rs": rs}], fit, 0.0) == pytest.approx((5.0 - 9) / 10)                 # -0.40R, not +1.90R
+    assert ga.fitness([{"rs": [-3.0] + [0.0] * 9}], fit, 0.0) == pytest.approx(-0.3)           # losses aren't capped
+    old = {"min_trades": 10, "few_trades_penalty": 1.0}      # a fitness v2 run's frozen settings: no r_cap
+    assert ga.fitness([{"rs": rs}], old, 0.0) == pytest.approx(1.9)
 
 
 def test_size_frac_stays_fixed_at_100_percent_during_evolution(tmp_path):
@@ -182,14 +194,16 @@ def test_run_summary_shows_training_data_only_and_final_test_shows_everything(tm
     state, train = start(data, gens=2)
     state, why = evolve.evolve(state, str(tmp_path / "r"), train, db=str(tmp_path / "evo.sqlite"))
     ch, fit = state["champion"], SIM["evolution"]["fitness"]
+    assert "fitness v3 (R capped at +5R per trade, few-trades penalty up to 3R under 3 trades)" in run_summary(state, train, why)
     summary = run_summary(state, train, why)
     assert "\n  validation " in summary and "\n  test " not in summary and "holdout" not in summary
     rows = evolve.period_rows(state, data, ch["strategy"], ch["params"])
     assert [len(rows[p]) for p in evolve.PERIODS] == [3, 3, 3, 1]
-    assert ga.fitness(rows["train"], fit) == pytest.approx(ch["fitness"])        # same numbers as during evolution
-    assert ga.fitness(rows["validation"], fit) == pytest.approx(ch["val"])
+    assert ga.fitness(rows["train"], fit, TAX) == pytest.approx(ch["fitness"])   # same numbers as during evolution
+    assert ga.fitness(rows["validation"], fit, TAX) == pytest.approx(ch["val"])
+    assert "EXPOSURE" in summary and "per $ invested" in summary
     text, scores = final_test_report(state, data, 1, 1)
-    assert "holdout" in text and "peek #1" in text and scores["test_fitness"] == pytest.approx(ga.fitness(rows["test"], fit))
+    assert "holdout" in text and "peek #1" in text and scores["test_fitness"] == pytest.approx(ga.fitness(rows["test"], fit, TAX))
 
 
 def test_every_final_test_is_logged_as_a_peek(tmp_path):
@@ -197,9 +211,12 @@ def test_every_final_test_is_logged_as_a_peek(tmp_path):
     state = run(tmp_path, market(), gens=1)
     scores = dict.fromkeys(("test_fitness", "holdout_fitness", "test_after_tax", "holdout_after_tax"), 0.0)
     assert tradelog.count_final_tests("test", db) == (0, 0)
-    tradelog.log_final_test(state, scores, "report", db)
-    tradelog.log_final_test(dict(state, run_id="other"), scores, "report", db)
+    tradelog.log_final_test("test", state["champion"], 3, scores, "report", db)
+    tradelog.log_final_test("backtest", {"strategy": "dip_buy", "params": {}}, 3, scores, "report", db)
     assert tradelog.count_final_tests("test", db) == (2, 1)
+    import sqlite3
+    with sqlite3.connect(db) as con:
+        assert con.execute("SELECT fitness_version FROM evo_final_tests").fetchall() == [(3,), (3,)]
 
 
 def test_early_stop_when_validation_stalls(tmp_path):
@@ -264,14 +281,59 @@ def test_sensitivity_and_seeds_report_use_training_data_only(tmp_path):
     for seed in (1, 2, 3):
         state, train = start(data, seed=seed, gens=2)
         states.append(evolve.evolve(state, str(tmp_path / str(seed)), train, db=str(tmp_path / "evo.sqlite"))[0])
+    states[1]["champion"] = copy.deepcopy(states[0]["champion"])      # two seeds found the same bot: a cluster of 2
     sens = sensitivities(states[:1], train)[0]
     assert sens["fitness"] == pytest.approx(states[0]["champion"]["fitness"])   # same score as during evolution
     assert "size_frac" not in sens["genes"] and "matters?" in sensitivity_text(states[0], sens)
-    text = compare_seeds(states, train)
-    assert "CLUSTERS" in text and "VERDICT" in text and "vs B&H" in text
+    text, bots = compare_seeds(states, train)
+    assert "CLUSTERS" in text and "VERDICT" in text and "vs B&H" in text and "per $ invested" in text
+    (b,) = [b for b in bots.values() if b["seeds"] == [1, 2]]
+    assert b["params"] == states[0]["champion"]["params"] and f"--consensus {b['cluster']}" in text
     t = cut_index(data, "test")
     changed = {s: scramble_after(b, t, 70 + i) for i, (s, b) in enumerate(data.items())}   # new test-period prices
-    assert compare_seeds(states, evolve.training_data(changed, states[0]["cuts"], ["HOLD"])) == text
+    assert compare_seeds(states, evolve.training_data(changed, states[0]["cuts"], ["HOLD"])) == (text, bots)
+    with pytest.raises(SystemExit):                                   # never mix fitness versions in one comparison
+        compare_seeds([states[0], dict(states[1], version=2)], train)
+
+
+def test_an_old_fitness_v2_run_still_loads_labeled_as_v2(tmp_path):
+    state = run(tmp_path, market(), gens=1)
+    state["version"], state["sim"]["evolution"]["fitness"] = 2, {"min_trades": 3, "few_trades_penalty": 1.0}
+    evolve.save_state(str(tmp_path / "run"), state)
+    old = evolve.load_state(str(tmp_path / "run"))
+    assert evolve.fitness_label(old) == "fitness v2 (R not capped, few-trades penalty up to 1R under 3 trades)"
+    evolve.save_state(str(tmp_path / "run"), dict(state, version=1))
+    with pytest.raises(SystemExit):
+        evolve.load_state(str(tmp_path / "run"))
+
+
+def test_final_test_takes_a_consensus_bot_and_logs_it_as_its_own_peek(tmp_path, monkeypatch, capsys):
+    import json
+    from argparse import Namespace
+    from supertrader import cli
+    data = market()
+    monkeypatch.setattr(cli, "RUNS", str(tmp_path))
+    state, train = start(data, gens=1)
+    state, _ = evolve.evolve(dict(state, run_id="g-seed1", group="g"), str(tmp_path / "g-seed1"), train,
+                             db=str(tmp_path / "evo.sqlite"))
+    peeks = []
+    monkeypatch.setattr(cli, "universe", lambda sim: list(data))
+    monkeypatch.setattr(cli, "load_data", lambda tickers, interval: (data, data["AAA"]["time"]))
+    monkeypatch.setattr(cli.tradelog, "count_final_tests", lambda run_id: (len(peeks), 0))
+    monkeypatch.setattr(cli.tradelog, "log_final_test", lambda *a: peeks.append(a))
+    ask = lambda letter: cli.cmd_final_test(Namespace(run="g-seed1", consensus=letter), {})
+    with pytest.raises(SystemExit, match="compare"):                     # nothing saved yet
+        ask("A")
+    bot = {"strategy": "dip_buy", "params": {"lookback": 30}, "fitness": 0.1, "val": 0.2, "cluster": "A",
+           "seeds": [1, 2], "runs": ["g-seed1", "g-seed2"]}
+    (tmp_path / "g-consensus.json").write_text(json.dumps({"batch": "g", "version": 3, "evals": 9, "bots": {"A": bot}}))
+    with pytest.raises(SystemExit, match="no consensus bot B"):
+        ask("B")
+    ask("a")
+    out = capsys.readouterr().out
+    assert "CONSENSUS BOT A of batch g" in out and "holdout" in out and "at this bot" in out
+    assert peeks[0][0] == "g-consensus-A" and peeks[0][1]["params"]["lookback"] == 30 and peeks[0][2] == 3
+    assert (tmp_path / "g-consensus-A-final_test_1.txt").exists()
 
 
 def test_an_old_checkpoint_gets_new_genes_with_their_defaults(tmp_path):

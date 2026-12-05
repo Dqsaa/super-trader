@@ -34,7 +34,9 @@ from .strategies import check_params
 
 PERIODS = ("train", "validation", "test", "holdout")
 TRAIN_VAL = ("train", "validation")
-VERSION = 2              # bump when the meaning of a checkpoint changes (2: fitness = expectancy in R)
+VERSION = 3              # bump when the meaning of a checkpoint changes (= the fitness version):
+#   1: old money fitness (can't be loaded); 2: expectancy in R; 3: R capped per trade + a bigger few-trades penalty.
+LOADABLE = (2, 3)        # v2 and v3 differ only in frozen settings (no r_cap, penalty 1R), so v2 runs still score as before
 CTRL_C = "you pressed Ctrl+C"
 
 
@@ -96,7 +98,7 @@ def _job(job):
     strategy, params, window = job
     rows = [run_backtest(d["bars"], strategy, params, _W["sim"], _W["rails"], *d[window])[0]
             for d in _W["train"].values() if d[window][1] - d[window][0] >= 2]
-    return ga.fitness(rows, _W["sim"]["evolution"]["fitness"])
+    return ga.fitness(rows, _W["sim"]["evolution"]["fitness"], _W["sim"]["account"]["tax_rate"])
 
 
 def _score(bots, window, field, pool, procs):
@@ -156,13 +158,22 @@ def save_state(run_dir, state):
 def load_state(run_dir):
     with open(os.path.join(run_dir, "checkpoint.json"), encoding="utf-8") as fh:
         state = json.load(fh)
-    if state.get("version") != VERSION:
+    if state.get("version") not in LOADABLE:
         raise SystemExit(f"{run_dir} was made by an older version of the code (a different fitness), so it "
                          f"can't be resumed or tested. Start a new run.")
     for b in state["population"] + state["hall_of_fame"] + [state["champion"] or {"strategy": None}]:
         if b["strategy"]:      # a gene added since the run started gets its default (take_profit_on: on, as before)
             b["params"] = check_params(b["strategy"], b["params"])
     return state
+
+
+def fitness_label(state):
+    """Which fitness a run uses, from its frozen settings, e.g. 'fitness v3 (R capped at +5R per trade, ...)'.
+    Fitness numbers of runs with different versions can't be compared."""
+    fit = state["sim"]["evolution"]["fitness"]
+    cap = fit.get("r_cap")
+    return (f"fitness v{state['version']} (R {'not capped' if cap is None else f'capped at +{cap:g}R per trade'}, "
+            f"few-trades penalty up to {fit['few_trades_penalty']:g}R under {fit['min_trades']} trades)")
 
 
 def stop_reason(state):

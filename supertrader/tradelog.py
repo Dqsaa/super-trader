@@ -26,7 +26,7 @@ def save(rows, strategy, params, interval, db=DB):
             con.executescript(SCHEMA)
             n = 0
             for r in rows:
-                metrics = {k: v for k, v in r.items() if k not in ("trade_list", "ticker", "group", "start", "end")}
+                metrics = {k: v for k, v in r.items() if k not in ("trade_list", "rs", "ticker", "group", "start", "end")}
                 run_id = con.execute(
                     "INSERT INTO runs (created, strategy, params, interval, ticker, period, start_time, end_time, metrics)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -73,6 +73,9 @@ def _evo(db, fn):
     try:
         with con:
             con.executescript(EVO_SCHEMA)
+            for table in ("evo_runs", "evo_final_tests"):    # added later: older databases get the column (NULL = v1/v2)
+                if "fitness_version" not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN fitness_version INTEGER")
             return fn(con)
     finally:
         con.close()
@@ -80,9 +83,10 @@ def _evo(db, fn):
 
 def save_evo_run(state, report=None, db=DB):
     _evo(db, lambda con: con.execute(
-        "INSERT OR REPLACE INTO evo_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO evo_runs (run_id, created, interval, seed, population, settings, champion, report,"
+        " fitness_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (state["run_id"], state["created"], state["interval"], state["seed"], state["population_size"],
-         json.dumps(state["sim"]["evolution"]), json.dumps(state["champion"]), report)))
+         json.dumps(state["sim"]["evolution"]), json.dumps(state["champion"]), report, state["version"])))
 
 
 def save_generation(run_id, row, species, hof, db=DB):
@@ -108,17 +112,18 @@ def trim_generations(run_id, gen, db=DB):
 
 
 def count_final_tests(run_id, db=DB):
-    """(peeks at test/holdout so far in total, peeks at this run)."""
+    """(peeks at test/holdout so far in total, peeks at this run id). Every peek counts: final-test on a champion
+    or a consensus bot, and `backtest --peek` (run_id 'backtest')."""
     return _evo(db, lambda con: con.execute(
         "SELECT COUNT(*), COALESCE(SUM(run_id = ?), 0) FROM evo_final_tests", (run_id,)).fetchone())
 
 
-def log_final_test(state, scores, report, db=DB):
-    """Record one peek: when, which champion, and its test/holdout scores."""
-    ch = state["champion"]
+def log_final_test(run_id, bot, version, scores, report, db=DB):
+    """Record one peek: when, what (a run id, '<batch>-consensus-<letter>' or 'backtest'), which bot, the fitness
+    version its scores use, and its test/holdout scores."""
     _evo(db, lambda con: con.execute(
         "INSERT INTO evo_final_tests (time, run_id, strategy, params, test_fitness, holdout_fitness, test_after_tax,"
-        " holdout_after_tax, report) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (datetime.datetime.now().isoformat(timespec="seconds"), state["run_id"], ch["strategy"],
-         json.dumps(ch["params"]), scores["test_fitness"], scores["holdout_fitness"], scores["test_after_tax"],
-         scores["holdout_after_tax"], report)))
+        " holdout_after_tax, report, fitness_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (datetime.datetime.now().isoformat(timespec="seconds"), run_id, bot["strategy"],
+         json.dumps(bot["params"]), scores["test_fitness"], scores["holdout_fitness"], scores["test_after_tax"],
+         scores["holdout_after_tax"], report, version)))

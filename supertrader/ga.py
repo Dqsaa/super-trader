@@ -19,6 +19,7 @@ import json
 
 import numpy as np
 
+from .backtest import after_tax
 from .strategies import STRATEGIES, check_params, random_params
 
 
@@ -107,21 +108,29 @@ def next_generation(pop, size, evo, rng):
     return new
 
 
-def fitness(rows, fit):
-    """Score of one bot, from its backtests on the training stocks (one metrics dict per stock).
+def fitness(rows, fit, tax):
+    """Score of one bot, from its backtests on the training stocks (one metrics dict per stock, with "rs" =
+    each trade's R). fit = the "fitness" settings of the run; tax = the tax rate on profits.
 
     For each stock:  after-tax expectancy in R = the average trade's profit divided by the money that trade
                      risked (its max loss at the stop), after costs; profits taxed, losses not refunded.
                      +0.10R = the average trade earned 10% of what it risked. A plain stop-out is about -1R.
+                     Each trade counts at most +r_cap: one +40% move on a 1.3% stop (~+28R) can't carry a bot.
+                     Losses aren't capped (a gap past the stop can cost more than 1R).
                      - few_trades_penalty x the shortfall below min_trades (too little evidence: a few lucky trades)
     The bot's fitness is the MEDIAN of those, so one lucky stock can't carry it. R doesn't depend on position
     size, so a bot can't score better just by betting smaller.
-    Example: +0.30R on a stock with 5 trades and min_trades 10 -> 0.30 - 1.0 x 0.5 = -0.20R."""
+    Example: +0.30R on a stock with 5 trades, min_trades 10, penalty 3R -> 0.30 - 3.0 x 0.5 = -1.20R.
+    Fitness v2 runs have no r_cap in their frozen settings: no cap, so they score exactly as before."""
     if not rows:
         raise ValueError("no training stocks to score on")
-    scores = [m["expectancy_r_after_tax"] - fit["few_trades_penalty"] * max(0.0, 1 - m["trades"] / fit["min_trades"])
-              for m in rows]
-    return float(np.median(scores))
+    cap = fit.get("r_cap")
+    cap = float("inf") if cap is None else cap
+
+    def stock(m):
+        exp = float(np.mean([min(r, cap) for r in m["rs"]])) if m["rs"] else 0.0
+        return after_tax(exp, tax) - fit["few_trades_penalty"] * max(0.0, 1 - len(m["rs"]) / fit["min_trades"])
+    return float(np.median([stock(m) for m in rows]))
 
 
 def diversity(pop, species):

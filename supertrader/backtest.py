@@ -35,16 +35,21 @@ def affordable(n, fill, avail, fees, fractional):
 def buy_and_hold(o, c, slip, start, end, cfg, rails):
     """The benchmark, with the same account, costs, share rules and taxes as the bots: buy with all
     cash above the buffer at the first open, sell at the last close. (Settlement can't bite here:
-    there is only one sale, at the very end.) Returns the account's total return."""
+    there is only one sale, at the very end.) Returns (total return, max drawdown, average share of the
+    account invested), the last two measured on bar closes like the bot's."""
     budget, fees, frac = rails["budget"], cfg["fees"], cfg["account"]["fractional_shares"]
     avail = budget * (1 - rails["cash_buffer_pct"] / 100)
     fill = o[start] * (1 + slip[start])
     n, fee = affordable(R.round_qty(avail / fill, frac), fill, avail, fees, frac)
     if n == 0:
-        return 0.0
+        return 0.0, 0.0, 0.0
     value = n * c[end - 1] * (1 - slip[end - 1])
     proceeds = value - C.sell_fees(n, value, fees)
-    return (proceeds - n * fill - fee) / budget
+    left = budget - n * fill - fee                      # the cash buffer (and rounding) stays uninvested
+    held = n * np.asarray(c[start:end])
+    curve = np.concatenate(([budget], left + held, [left + proceeds]))
+    peak = np.maximum.accumulate(curve)
+    return (left + proceeds) / budget - 1, float(np.max((peak - curve) / peak)), float(np.mean(held / (left + held)))
 
 
 def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
@@ -88,6 +93,7 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
     daytrades = []                # trading-day numbers of same-day round trips (for the PDT count)
     pend_entry = pend_exit = False
     peak, max_dd = budget, 0.0
+    bars_in, invested = 0, 0.0    # bars that closed holding a position; sum of (position value / equity) at closes
     trades, blocked = [], {}
     slip_paid = fees_paid = 0.0
     # Trades that lost more than max_loss. No rule can prevent these: a price gap past the stop, or exit
@@ -186,6 +192,9 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
                 close_position(i, c[i], "flat_by")
 
         eq = cash + unsettled_total + qty * c[i]
+        if qty:
+            bars_in += 1
+            invested += qty * c[i] / eq
         if eq > peak:
             peak = eq
         elif (peak - eq) / peak > max_dd:
@@ -201,7 +210,7 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
     max_dd = max(max_dd, (peak - final) / peak)
 
     ret = final / budget - 1
-    bh = buy_and_hold(o, c, sl, start, end, cfg, rails)
+    bh, bh_dd, bh_inv = buy_and_hold(o, c, sl, start, end, cfg, rails)
     tax = acct["tax_rate"]
     wins = sum(1 for t in trades if t["pnl"] > 0)
     # Expectancy in R: the average trade's profit divided by what it risked (its max loss at the stop, fees
@@ -217,6 +226,10 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
         "blocked": blocked, "gap_overshoots": over["gap"], "slippage_overshoots": over["slippage"],
         "worst_trade": min((t["pnl"] for t in trades), default=0.0),
         "expectancy_r": exp_r, "expectancy_r_after_tax": after_tax(exp_r, tax),
+        "rs": [t["r"] for t in trades],          # each trade's R, for the fitness (which caps big ones)
+        # Exposure, measured at bar closes over the whole window (out of the market counts as 0% invested).
+        "time_in_market": bars_in / (end - start), "avg_invested": invested / (end - start),
+        "bh_time_in_market": 1.0, "bh_avg_invested": bh_inv, "bh_max_drawdown": bh_dd,
     }, trades
 
 
@@ -227,10 +240,11 @@ def split_points(times, ref_times, train_frac):
     return int(np.searchsorted(times, ref_times[0])), int(np.searchsorted(times, cut)), len(times)
 
 
-def evaluate(data, ref_times, strategy, params, cfg, rails, holdout, train_frac):
+def evaluate(data, ref_times, strategy, params, cfg, rails, holdout, train_frac, peek=False):
     """Backtest one strategy on every stock. Returns one row per (stock, period):
     train = normal stocks, older part; test = normal stocks, newest part;
-    holdout = held-out stocks, newest part only (never seen in training at all)."""
+    holdout = held-out stocks, newest part only (never seen in training at all).
+    Test and holdout are only backtested with peek=True (the caller must log the peek)."""
     rows = []
     for sym, bars in data.items():
         if sym in rails["blocked"]:
@@ -238,13 +252,28 @@ def evaluate(data, ref_times, strategy, params, cfg, rails, holdout, train_frac)
         a, cut, b = split_points(bars["time"], ref_times, train_frac)
         held = sym in holdout
         for group, s, e in (("train", a, cut), ("test", cut, b)):
-            if (held and group == "train") or e - s < 2:
+            if (held and group == "train") or (group == "test" and not peek) or e - s < 2:
                 continue
             m, trades = run_backtest(bars, strategy, params, cfg, rails, s, e)
             rows.append({"ticker": sym, "group": "holdout" if held else group,
                          "start": str(bars["time"][s]), "end": str(bars["time"][e - 1]),
                          **m, "trade_list": trades})
     return rows
+
+
+def exposure(rows):
+    """Exposure and fairer comparisons over many accounts, for the bot and for buy & hold (after tax):
+    in_market   share of bars that closed holding a position
+    invested    average share of the account in the market (0 while out)
+    per_dollar  return per dollar actually invested = average return / average share invested
+    ret_dd      average return / average max drawdown (how much it earned per unit of pain)
+    Ratios of averages, not averages of ratios: one stock with a tiny position can't blow them up."""
+    m = lambda k: float(np.mean([r[k] for r in rows]))
+    ratio = lambda a, b: a / b if b > 0 else float("nan")
+    return {who: {"in_market": m(p + "time_in_market"), "invested": m(p + "avg_invested"),
+                  "per_dollar": ratio(m(p + "after_tax_return"), m(p + "avg_invested")),
+                  "ret_dd": ratio(m(p + "after_tax_return"), m(p + "max_drawdown"))}
+            for who, p in (("bot", ""), ("bh", "bh_"))}
 
 
 def summarize(rows):
@@ -271,6 +300,6 @@ def summarize(rows):
             "gap_overshoots": sum(r["gap_overshoots"] for r in rs),
             "slippage_overshoots": sum(r["slippage_overshoots"] for r in rs),
             "worst_trade": min(r["worst_trade"] for r in rs),
-            "blocked": blocked,
+            "blocked": blocked, "exposure": exposure(rs),
         }
     return out

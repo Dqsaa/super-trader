@@ -35,6 +35,30 @@
       "Assumes every basket ticker is fractionable on Alpaca (all are large caps / major ETFs); verify with GET /v2/assets/{symbol} -> fractionable once Alpaca keys exist."
     ]
   },
+  "rails_pct_of_budget": {
+    "_why": "The simulation sets these two rails as % of the budget (they replace the dollar values in trader/config.json), so results scale if the account grows. At $1,000: 1% = $10 a trade, 3% = $30 a day. The live day-trader-skill tools still read the dollar values in trader/config.json.",
+    "max_loss_per_trade_pct": 1.0,
+    "max_daily_loss_pct": 3.0
+  },
+  "evolution": {
+    "_how": "See supertrader/ga.py. Fitness uses the train slice only; validation (the newest val_frac of the training period) only picks the champion; test and holdout are scored once, at the end.",
+    "species": ["ma_cross", "dip_buy"],
+    "min_species_share": 0.25,
+    "top_frac": 0.2,
+    "elites": 2,
+    "tournament": 3,
+    "crossover_rate": 0.7,
+    "mutation_rate": 0.3,
+    "mutation_sigma": 0.1,
+    "immigrants": 0.05,
+    "hall_of_fame": 20,
+    "val_frac": 0.25,
+    "fitness": {
+      "drawdown_weight": 0.5,
+      "min_trades": 10,
+      "few_trades_penalty": 0.05
+    }
+  },
   "universe": {
     "etfs": ["SPY", "QQQ", "IWM", "DIA", "XLF", "XLE", "XLV", "TLT"],
     "large_caps": ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "JPM", "BAC", "XOM",

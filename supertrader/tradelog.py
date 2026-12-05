@@ -41,3 +41,64 @@ def save(rows, strategy, params, interval, db=DB):
         return n
     finally:
         con.close()
+
+
+# ---- evolution runs (Part 2) --------------------------------------------------------------------------
+EVO_SCHEMA = """
+CREATE TABLE IF NOT EXISTS evo_runs (
+    run_id TEXT PRIMARY KEY, created TEXT, interval TEXT, seed INTEGER, population INTEGER,
+    settings TEXT, champion TEXT, report TEXT);
+CREATE TABLE IF NOT EXISTS evo_generations (
+    run_id TEXT, gen INTEGER, elapsed_s REAL, evals INTEGER, best_fitness REAL, median_fitness REAL,
+    best_val REAL, champion_val REAL, champion_gen INTEGER, diversity REAL, best_strategy TEXT, best_params TEXT,
+    PRIMARY KEY (run_id, gen));
+CREATE TABLE IF NOT EXISTS evo_species (
+    run_id TEXT, gen INTEGER, species TEXT, count INTEGER, best_fitness REAL, best_val REAL,
+    PRIMARY KEY (run_id, gen, species));
+CREATE TABLE IF NOT EXISTS evo_hall_of_fame (
+    run_id TEXT, rank INTEGER, strategy TEXT, params TEXT, fitness REAL, val REAL, generation INTEGER,
+    PRIMARY KEY (run_id, rank));
+"""
+GEN_COLS = ["gen", "elapsed_s", "evals", "best_fitness", "median_fitness", "best_val", "champion_val",
+            "champion_gen", "diversity", "best_strategy", "best_params"]
+
+
+def _evo(db, fn):
+    """Run fn(connection) in one transaction on the evolution tables."""
+    os.makedirs(os.path.dirname(db) or ".", exist_ok=True)
+    con = sqlite3.connect(db)
+    try:
+        with con:
+            con.executescript(EVO_SCHEMA)
+            fn(con)
+    finally:
+        con.close()
+
+
+def save_evo_run(state, report=None, db=DB):
+    _evo(db, lambda con: con.execute(
+        "INSERT OR REPLACE INTO evo_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (state["run_id"], state["created"], state["interval"], state["seed"], state["population_size"],
+         json.dumps(state["sim"]["evolution"]), json.dumps(state["champion"]), report)))
+
+
+def save_generation(run_id, row, species, hof, db=DB):
+    """One generation's stats, its per-species stats, and the current hall of fame."""
+    def fn(con):
+        con.execute(f"INSERT OR REPLACE INTO evo_generations (run_id, {', '.join(GEN_COLS)}) "
+                    f"VALUES ({', '.join('?' * (len(GEN_COLS) + 1))})", [run_id] + [row[c] for c in GEN_COLS])
+        con.executemany("INSERT OR REPLACE INTO evo_species VALUES (?, ?, ?, ?, ?, ?)",
+                        [(run_id, row["gen"], s, row[f"{s}_count"], row[f"{s}_best"], row[f"{s}_val"]) for s in species])
+        con.execute("DELETE FROM evo_hall_of_fame WHERE run_id = ?", (run_id,))
+        con.executemany("INSERT INTO evo_hall_of_fame VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        [(run_id, i + 1, b["strategy"], json.dumps(b["params"]), b["fitness"], b.get("val"), b["gen"])
+                         for i, b in enumerate(hof)])
+    _evo(db, fn)
+
+
+def trim_generations(run_id, gen, db=DB):
+    """Forget generations after `gen` (logged just before a crash, but missing from the checkpoint)."""
+    def fn(con):
+        for table in ("evo_generations", "evo_species"):
+            con.execute(f"DELETE FROM {table} WHERE run_id = ? AND gen > ?", (run_id, gen))
+    _evo(db, fn)

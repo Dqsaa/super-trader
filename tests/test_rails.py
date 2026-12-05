@@ -85,3 +85,11 @@ def test_flat_by_setting_closes_positions_by_the_end_of_the_day():
 def test_config_must_have_the_core_rails():
     with pytest.raises(ValueError):
         make_rails({"budget": 1000, "max_loss_per_trade_usd": 10, "max_daily_loss_usd": 30})
+
+
+def test_loss_rails_can_be_a_percent_of_the_budget():
+    # config/sim.json's 1% / 3% replace the dollar rails, so they grow with the account.
+    pct = {"max_loss_per_trade_pct": 1.0, "max_daily_loss_pct": 3.0}
+    small, big = rails(), rails(budget=10_000)
+    assert make_rails(small, pct)["max_loss_per_trade_usd"] == 10 and make_rails(small, pct)["max_daily_loss_usd"] == 30
+    assert make_rails(big, pct)["max_loss_per_trade_usd"] == 100 and make_rails(big, pct)["max_daily_loss_usd"] == 300

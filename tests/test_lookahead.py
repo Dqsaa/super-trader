@@ -8,20 +8,11 @@ Two checks:
 import numpy as np
 import pytest
 
-from helpers import P, SLIP, bars, costs, day, flat, rails, walk
+from helpers import P, SLIP, bars, costs, day, flat, rails, scramble_after, walk
 from supertrader.backtest import run_backtest
 from supertrader.strategies import STRATEGIES, random_params
 
 REAL = sorted(STRATEGIES)   # collected before the scripted test strategy is added
-
-
-def scramble_after(b, cut, seed):
-    """Copy of the bars with every price from bar `cut` on replaced by a different random walk."""
-    other = walk(len(b["close"]) // 7, seed)
-    s = dict(b)
-    for k in ("open", "high", "low", "close"):
-        s[k] = np.concatenate([b[k][:cut], other[k][cut:]])
-    return s
 
 
 def test_signal_at_close_fills_at_next_open():

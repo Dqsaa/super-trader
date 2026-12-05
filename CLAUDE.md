@@ -5,17 +5,20 @@ Read this file first on any new machine: it is the project's memory.
 
 ## Big picture
 - **Part 1** (done): fast, realistic paper trader + backtester for US stocks.
-- **Part 2** (next): genetic algorithm over a population of strategies (kill losers, breed winners).
-- **Part 3**: neuroevolution (NEAT) so bots can find new patterns.
+- **Part 2** (done): genetic algorithm over a population of strategies (kill losers, breed winners).
+- **Part 3** (next): neuroevolution (NEAT) so bots can find new patterns.
 - **Later**: P&L dashboard; the champion paper-trades live 24/7 on a Raspberry Pi 5 (64-bit Linux, ARM, over SSH).
   Heavy evolution runs on the PC (Ryzen 7 5800X, 16 threads, 32 GB RAM, Windows 11).
 
 ## Rules (never break these)
-- Paper money only. Never place real orders. No Alpaca keys in Part 1.
+- Paper money only. Never place real orders. No Alpaca keys yet.
 - Never put API keys or secrets in code, commits or chat. `trader/config.json` is gitignored (it has an email).
 - Backtests never touch the internet: they read the local cache only.
 - No lookahead: a decision on bar t's close executes at bar t+1's open.
 - Risk rails from `trader/config.json` apply to every bot and can never be loosened by a strategy.
+- Evolution never sees test-period or held-out data (`evolve.training_data` cuts them off; tests prove it).
+  Only the final report scores them, once per run. Never choose between runs by their test score: that quietly
+  turns the test period into training data.
 - Costs are deliberately pessimistic. Anything not modeled goes in "Known limitations" below, never hidden.
 - Plain Python + numpy/pandas, venv + requirements.txt (the Pi blocks system-wide pip).
 - Must run on Windows (PC) and Linux ARM64 (Pi). Multiprocessing must work with "spawn" (Windows).
@@ -34,14 +37,17 @@ Read this file first on any new machine: it is the project's memory.
 |---|---|
 | `supertrader/data.py` | Yahoo download, split/dividend adjustment, data-quality checks, CSV cache in `data/cache/{1h,1d}/` |
 | `supertrader/costs.py` | slippage model (liquidity + first/last hour, never below base) and SEC/TAF/CAT fees |
-| `supertrader/rails.py` | loads `trader/config.json`; sizing (pack's 4 limits) and entry checks (pack's rules) |
-| `supertrader/strategies.py` | strategies as DNA: signal function + gene schema (type, min, max, default); `ma_cross`, `dip_buy` |
+| `supertrader/rails.py` | loads `trader/config.json` (+ the % rails from sim.json); sizing (pack's 4 limits) and entry checks (pack's rules) |
+| `supertrader/strategies.py` | strategies as DNA: signal function + gene schema (type, min, max, default); `ma_cross`, `dip_buy`; `describe` (genes in plain English) |
 | `supertrader/backtest.py` | `run_backtest` (pure function), buy & hold benchmark, train/test/holdout `evaluate`, `summarize` |
-| `supertrader/tradelog.py` | SQLite log of runs + trades (`data/trades.sqlite`) for the dashboard |
-| `supertrader/cli.py` | `download`, `backtest`, `bench`; the bench's `_init`/`_job` pool pattern is what Part 2 should reuse |
-| `config/sim.json` | fees (with sources + date checked), slippage, settlement/tax/flat_by/fractional switches (with Alpaca's fractional rules), basket, holdout, train_frac |
+| `supertrader/ga.py` | Part 2's genetic algorithm as pure functions: random bots, mutation, crossover, tournament, species seats, `next_generation`, `fitness`, diversity, hall of fame |
+| `supertrader/evolve.py` | Part 2's run loop: train/validation/test cut dates, `training_data` (the only data evolution sees), spawn pool, JSON checkpoint every generation, CSV + SQLite logs, `period_rows` (final report only) |
+| `supertrader/tradelog.py` | SQLite (`data/trades.sqlite`) for the dashboard: backtest runs + trades; evolution runs, generations, species, hall of fame |
+| `supertrader/cli.py` | `download`, `backtest`, `bench`, `evolve`, `resume`, `show-champion`; backtest and evolution reports |
+| `config/sim.json` | fees (with sources + date checked), slippage, settlement/tax/flat_by/fractional switches (with Alpaca's fractional rules), loss rails as % of budget, evolution settings, basket, holdout, train_frac |
+| `data/runs/<run id>/` | one evolution run: `checkpoint.json`, `generations.csv`, `hall_of_fame.json`, `report.txt` (gitignored) |
 | `trader/config.json` | the user's risk rails (gitignored; recreate with `/trader-setup` on each machine) |
-| `tests/` | cost math, lookahead, rails, gap fills, same-bar worst case, settlement, fractional shares, trade log |
+| `tests/` | cost math, lookahead, rails, gap fills, same-bar worst case, settlement, fractional shares, trade log; evolution (gene ranges, reproducibility, no test/holdout leak, train-only fitness, resume, Ctrl+C) |
 
 ## How to run
 Setup (Windows, Git Bash):
@@ -55,19 +61,29 @@ python3 -m venv .venv && source .venv/bin/activate && pip install -r requirement
 On a new machine also create `trader/config.json` (`/trader-setup`, or copy it over with scp) and run `download`
 (the data cache is gitignored).
 ```bash
-python -m pytest                                   # all tests (~1 s)
+python -m pytest                                   # all tests (~2 s)
 python -m supertrader download                     # 1h (~2.9 years) + daily (full history) bars, prints data-quality report
 python -m supertrader backtest --strategy ma_cross # default genes, 1h bars, whole basket; saves to data/trades.sqlite
 python -m supertrader backtest --strategy dip_buy --params lookback=30,entry_z=-2.5,stop_pct=4 --tickers AAPL,KO
 python -m supertrader backtest --strategy ma_cross --interval 1d --params fast=20,slow=100,stop_pct=8,take_profit_pct=20
 python -m supertrader bench                        # backtests/second, 1 process vs all cores
+python -m supertrader evolve --generations 20      # short evolution run (~25 s), then the final report
+python -m supertrader evolve --population 1000 --hours 8   # overnight run (~5 s/generation -> ~5,800 generations)
+python -m supertrader resume                       # continue the newest run after a crash/restart (or --hours 12 to extend)
+python -m supertrader show-champion                # newest run's champion (or its final report once it has ended)
 ```
+Evolution options: `--population` (200), `--generations` (50, or no limit with `--hours`), `--hours`, `--seed` (42),
+`--interval` (1h/1d), `--processes` (all threads but 2). `resume` takes a run id (default: newest) and new TOTAL
+limits. Ctrl+C stops after saving and prints the final report. Same seed + same data + same code = same run.
 Settings: `config/sim.json` -> `account.cash_settlement` (T+1, default true), `account.tax_rate` (0.25),
 `account.flat_by_enabled` (default false; when true, positions close by `flat_by` from trader/config.json),
 `account.fractional_shares` (default true; false = whole shares only, like a bracket order needs).
 Note: the pack's own `"fractional"` field in trader/config.json is unrelated (trader-budget's weights mode only).
+`rails_pct_of_budget` sets max loss per trade (1%) and the daily loss limit (3%) as % of the budget; they replace
+the dollar values in trader/config.json inside the simulation (equal at $1,000: $10 and $30). The live
+day-trader-skill tools still read the dollars in trader/config.json.
 The backtest report shows each period in % and in $ on the $1,000 budget (each stock = its own $1,000 account),
-plus a note on scaling: % carries over to a bigger account only if the dollar rails are scaled with it.
+plus a note on scaling (with % rails and fractional shares, % carries over to a bigger account).
 
 Windows note: `python3` was made to work by copying `python.exe` to `python3.exe` in
 `%LOCALAPPDATA%\Programs\Python\Python312` (the Store alias otherwise intercepts it). Redo after a Python update.
@@ -78,6 +94,8 @@ Windows note: `python3` was made to work by copying `python.exe` to `python3.exe
 - Wall-clock numbers on this PC drift by +-20% between runs (the unchanged old code measured 680/5,600 in the
   morning and 445-590/3,700-4,200 later the same day). Use CPU time to compare code changes:
   fractional ON costs ~7% more CPU per backtest (548 vs 590 per CPU-second) because every stock now trades.
+- Evolution (2026-12-05, 1h, 14 processes, train window ~1.5 years x 32 stocks): 200 bots ~1.0 s/generation,
+  1,000 bots ~5 s/generation.
 - Pi 5 not measured yet (expect several times slower: 4 slower cores).
 
 ## Known limitations
@@ -99,7 +117,9 @@ Fills and costs
 - Fees use today's rates for all history (the SEC fee was $27.80/M in 2024 and $0 from May 2025 to Apr 2026; TAF is paused to $0 for Q4 2026 but we charge the regular rate). Fees are rounded up per trade (Alpaca rounds per day): pessimistic by cents.
 Account and rails
 - One stock per account per backtest; basket scores are averages across stocks. No multi-stock portfolio yet.
-- Long only, whole shares, no margin, no shorting (matches the config).
+- Long only, no margin, no shorting (matches the config).
+- Only the two loss rails scale with the budget. `max_order_usd` ($4,000) and `min_order_usd` ($5) are still fixed
+  dollars: max_order starts capping positions above a ~$5,333 budget (75% position cap).
 - Settlement T+1 counts trading days present in our data (no explicit holiday calendar). Only "buy with settled cash" is modeled, not every cash-account violation type.
 - Max loss per trade is stricter than the pack: sizing assumes the stop sells in the worst (first/last) hour and keeps the
   trade's biggest possible fees out of the $10, so a stop-out without a gap never loses more than the max loss.
@@ -111,8 +131,20 @@ Account and rails
 - flat_by (when ON): exits at the open of the first bar at/after the flat_by time, else at the last bar's close (16:00 on 1h bars, 5 minutes after 15:55).
 - With fractional_shares OFF, a $1,000 budget and $10 max loss, expensive stocks (SPY, QQQ, COST, META, MSFT, DIA, mostly TSLA) can't fit one share and never trade ("size" blocks). With it ON (default) every stock trades.
 Benchmark comparison and taxes
-- Buy & hold pays the same slippage, fees, share rules (fractional or whole) and taxes, but invests ~90% of the account with no stop; bots under the $10 max-loss rail hold far smaller positions, so they lag B&H in rising markets by construction. Part 2's fitness should also look at risk-adjusted results.
+- Buy & hold pays the same slippage, fees, share rules (fractional or whole) and taxes, but invests ~90% of the account with no stop; bots under the $10 max-loss rail hold far smaller positions, so they lag B&H in rising markets by construction.
 - Taxes: one flat rate on the whole period's net profit; losses get no tax benefit; no per-year taxes, wash-sale rule, or carryforward.
+Evolution (Part 2)
+- **Bet-small loophole**: fitness = median over stocks of (after-tax return - 0.5 x max drawdown - few-trades penalty).
+  When no strategy has a real edge, the best score comes from betting tiny: size_frac near 0.1 and wide stops (the
+  rails size positions by the stop distance, so a wide stop = a small position). The 2026-12-05 champion's average
+  position was $16 on $1,000 (defaults: $316). The report flags this. Fix options are in "Status / next steps".
+- Validation picks the champion (best exam score of the run), so the validation score is optimistic too; the more
+  generations, the more exams, the more luck. Only test and holdout are honest, and they're one ~10-month period.
+- Species seats: each species keeps >= 25% of the population; the other 50% follow the top 20% bots' species mix.
+  Two species with 5-6 genes each is a small search space: a few thousand bots already cover most of it.
+- Resume refuses if the cached training data changed (fingerprint). Cut dates are frozen in the checkpoint.
+  Reproducibility is per machine: PC vs Pi floats could differ in the last bits (not checked).
+- Ctrl+C: the recovery logic is tested (fake interrupt), the real Windows console signal with a pool wasn't.
 
 ## Status / next steps
 - 2026-12-04: Part 1 done. 32 tests pass. Data for 40 tickers cached; ma_cross/dip_buy backtests run on 1h and 1d.
@@ -124,8 +156,14 @@ Benchmark comparison and taxes
   genes now trade more (incl. expensive stocks) at the full $10 risk, so they lose a bit more. B&H also gains (+$366 vs +$340 train).
 - TODO (user): `sec_user_agent` in `trader/config.json` is still the placeholder. Claude's privacy plugin blocks it
   from writing an email into files, so fill it in by hand. Part 1 doesn't use it.
-- Next, Part 2 (genetic algorithm): genome = (strategy name, params); random genomes via `strategies.random_params`;
-  mutation = nudge genes, then `check_params` clips them to range; crossover = mix genes of two parents of the same type;
-  fitness from `evaluate()` **train** rows only (consider risk-adjusted return, penalize too few trades and gap overshoots);
-  run fitness in a spawn-safe `multiprocessing` pool like `cli.cmd_bench`; look at test/holdout only at the end so
-  evolution can't overfit to them. Consider a fitness cache keyed by genome.
+- 2026-12-05: Part 2 done. Loss rails are now % of budget (1% / 3%). 50 tests pass. 20-generation run (200 bots,
+  seed 42, ~25 s, reproducible): best training fitness rose from -0.08% to +0.40%, but those bots (dip_buy, shallow
+  dips, long holds) scored -1.4% to -2.6% on validation: memorizing. dip_buy took 148 of 200 seats; the champion
+  (best validation) is a ma_cross (17/38 bars, 8.8% stop, 15.3% target, size 14%). Honest scores after tax: test
+  -$0.84, holdout -$2.92 per $1,000 (defaults -$23.19 / -$14.61; B&H test +$131.92). Losing less than the defaults
+  only because of the bet-small loophole ($16 positions). Conclusion so far: no edge in these two strategy families
+  on 1h bars after costs.
+- Next: (1) decide how to close the bet-small loophole before a long overnight run: fix size_frac at 1 during
+  evolution and narrow stop_pct, or switch to a size-free fitness (e.g. average profit per trade in units of the
+  risk taken, "R"). (2) Overnight run: `python -m supertrader evolve --population 1000 --hours 8`.
+  (3) Part 3 (NEAT): a bigger search space where evolution matters more.

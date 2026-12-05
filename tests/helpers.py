@@ -74,3 +74,12 @@ def walk(n_days, seed):
     high = np.maximum(open_, close) * (1 + rng.uniform(0, 0.004, n))
     low = np.minimum(open_, close) * (1 - rng.uniform(0, 0.004, n))
     return make_bars(times, open_, high, low, close, np.full(n, 1e6), np.full(n, 1e10), True)
+
+
+def scramble_after(b, cut, seed):
+    """Copy of the bars with every price from bar `cut` on replaced by a different random walk."""
+    other = walk(len(b["close"]) // 7, seed)
+    s = dict(b)
+    for k in ("open", "high", "low", "close"):
+        s[k] = np.concatenate([b[k][:cut], other[k][cut:]])
+    return s

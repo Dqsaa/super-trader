@@ -78,3 +78,22 @@ def random_params(name, rng):
     """A random strategy of this type: every gene uniform inside its range (rng = numpy Generator)."""
     return {g: int(rng.integers(lo, hi + 1)) if kind == "int" else float(rng.uniform(lo, hi))
             for g, (kind, lo, hi, _) in STRATEGIES[name]["genes"].items()}
+
+
+def describe(name, p, interval="1h"):
+    """A strategy's genes in plain English (for the evolution report)."""
+    span = (lambda n: f"{n} hourly bars (~{n / 7:.1f} trading days)") if interval == "1h" else (lambda n: f"{n} days")
+    side = lambda z: f"{abs(z):.1f} standard deviations {'above' if z >= 0 else 'below'}"
+    if name == "ma_cross":
+        fast, slow = sorted((p["fast"], p["slow"]))
+        what = (f"Trend follower: buys when the average price of the last {span(fast)} rises above the average of "
+                f"the last {span(slow)} (an uptrend starting), and sells when it falls back below.")
+    elif name == "dip_buy":
+        what = (f"Dip buyer: buys when the price drops {side(p['entry_z'])} its average of the last "
+                f"{span(p['lookback'])} (an unusually big dip), and sells once it is back to {side(p['exit_z'])} that average.")
+    else:
+        what = f"{name}."
+    rr = p["take_profit_pct"] / p["stop_pct"]
+    return (f"{what}\nEvery trade has a stop-loss {p['stop_pct']:.1f}% below the buy price and a take-profit "
+            f"{p['take_profit_pct']:.1f}% above it (reward:risk {rr:.1f}), and uses {p['size_frac']:.0%} of the "
+            f"biggest position the risk rails allow.")

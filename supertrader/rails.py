@@ -29,6 +29,8 @@ DEFAULTS = {
     "pdt_guard": False,
 }
 REQUIRED = ("budget", "max_loss_per_trade_usd", "max_daily_loss_usd", "max_trades_per_day")
+# config/sim.json can set these two rails as % of the budget, so results scale when the account grows.
+PCT_RAILS = {"max_loss_per_trade_pct": "max_loss_per_trade_usd", "max_daily_loss_pct": "max_daily_loss_usd"}
 
 
 def _minutes(hhmm):
@@ -39,13 +41,18 @@ def _minutes(hhmm):
     return int(h) * 60 + int(m)
 
 
-def make_rails(cfg):
-    """Config dict -> rails dict (defaults filled in, times turned into minutes)."""
+def make_rails(cfg, pct=None):
+    """Config dict -> rails dict (defaults filled in, times turned into minutes).
+    pct: optional {"max_loss_per_trade_pct": 1.0, ...} from config/sim.json; replaces those dollar rails
+    with that % of the budget (at a $1,000 budget, 1% = $10)."""
     for key in REQUIRED:      # checked on the user's file itself: never fall back to a default for these
         if not isinstance(cfg.get(key), (int, float)) or cfg[key] <= 0:
             raise ValueError(f"trader/config.json needs a positive {key!r} (run /trader-setup)")
     r = dict(DEFAULTS)
     r.update(cfg)
+    for key, usd_key in PCT_RAILS.items():
+        if pct and pct.get(key) is not None:
+            r[usd_key] = r["budget"] * pct[key] / 100
     r["_win_lo"] = _minutes(r["no_entries_before"])
     r["_win_hi"] = _minutes(r["no_entries_after"])
     r["_flat_min"] = _minutes(r["flat_by"]) or 24 * 60
@@ -53,12 +60,12 @@ def make_rails(cfg):
     return r
 
 
-def load_rails(path=os.path.join("trader", "config.json")):
+def load_rails(pct=None, path=os.path.join("trader", "config.json")):
     if not os.path.exists(path):
         raise SystemExit(f"{path} not found. Run /trader-setup in Claude Code to create it "
                          "(or copy ~/.claude/skills/trader-budget/config.example.json there and edit it).")
     with open(path, encoding="utf-8") as fh:
-        return make_rails(json.load(fh))
+        return make_rails(json.load(fh), pct)
 
 
 def round_qty(x, fractional):

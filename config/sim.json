@@ -1,0 +1,38 @@
+{
+  "fees": {
+    "_checked_on": "2026-12-04",
+    "_sources": [
+      "Alpaca Brokerage Fee Schedule (template dated 2026-11-17): $0 commission on US stocks/ETFs; SEC, TAF and CAT passed through; each fee rounded UP to the cent. https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf",
+      "SEC Section 31 fee, FY2026 advisory: $20.60 per million dollars of sales from 2026-04-04, until 60 days after the FY2027 appropriation (none announced as of 2026-12-04). https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2",
+      "FINRA TAF schedule: $0.000195 per share sold, max $9.79 per trade (2026 and 2027). https://www.finra.org/rules-guidance/rule-filings/sr-finra-2024-019/fee-adjustment-schedule",
+      "FINRA paused the TAF to $0 for 2026-10-01..2026-12-31 (SR-FINRA-2026-021). We use the regular rate on purpose: pessimistic, and the pause ends in weeks.",
+      "CAT fee: $0.000003 per share on buys AND sells (Alpaca fee schedule above)."
+    ],
+    "commission_per_trade": 0.0,
+    "sec_fee_rate": 0.0000206,
+    "taf_per_share": 0.000195,
+    "taf_max_per_trade": 9.79,
+    "cat_per_share": 0.000003
+  },
+  "slippage": {
+    "_how": "slippage % per side = base_pct x liquidity multiplier x edge-hour multiplier. Liquidity multiplier = sqrt(liquid_dollar_volume / stock's average daily dollar volume over the previous 20 days), clipped to [1, max_liquidity_mult]. Never below base_pct.",
+    "base_pct": 0.10,
+    "liquid_dollar_volume": 1000000000,
+    "max_liquidity_mult": 5.0,
+    "edge_hour_mult": 1.5
+  },
+  "account": {
+    "cash_settlement": true,
+    "tax_rate": 0.25,
+    "flat_by_enabled": false
+  },
+  "universe": {
+    "etfs": ["SPY", "QQQ", "IWM", "DIA", "XLF", "XLE", "XLV", "TLT"],
+    "large_caps": ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "JPM", "BAC", "XOM",
+                   "JNJ", "KO", "WMT", "HD", "DIS", "NFLX", "AMD", "COST", "V", "CAT"],
+    "laggards_picked_with_hindsight": ["INTC", "PFE", "BA", "NKE", "MRNA", "UNH", "DOW", "LULU",
+                                       "TGT", "ENPH", "F", "CVS"],
+    "holdout": ["DIA", "XLV", "MSFT", "HD", "CAT", "NFLX", "NKE", "ENPH"]
+  },
+  "train_frac": 0.7
+}

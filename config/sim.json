@@ -44,6 +44,8 @@
     "_how": "See supertrader/ga.py. Fitness uses the train slice only; validation (the newest val_frac of the training period) only picks the champion and decides early stopping; test and holdout are only scored by the separate final-test command (logged).",
     "species": ["ma_cross", "dip_buy"],
     "fixed_genes": {"size_frac": 1.0},
+    "_workers": "Worker processes for evolve/resume. null = all CPU threads but 2. Lower it if the CPU runs hot (fewer = cooler but slower); --workers overrides it for one run.",
+    "workers": null,
     "patience": 50,
     "min_species_share": 0.25,
     "top_frac": 0.2,

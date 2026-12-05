@@ -250,3 +250,24 @@ def test_a_seeds_batch_is_found_in_seed_order(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
     (tmp_path / "g-seeds.txt").write_text("the saved comparison is a file, not a run")
     assert [p.rsplit("-", 1)[1] for p in cli.group_dirs("g")] == ["seed8", "seed9", "seed10"]
+
+
+def test_workers_come_from_the_flag_then_config_then_cpu_count(monkeypatch):
+    from argparse import Namespace
+    from supertrader import cli
+    monkeypatch.setattr(cli.os, "cpu_count", lambda: 16)
+    sim = lambda w: {"evolution": {"workers": w}}
+    assert cli.workers(Namespace(workers=4), sim(8)) == 4          # the flag wins
+    assert cli.workers(Namespace(workers=None), sim(8)) == 8       # then config/sim.json
+    assert cli.workers(Namespace(workers=None), sim(None)) == 14   # then all threads but 2
+    assert cli.workers(Namespace(workers=None), {"evolution": {}}) == 14
+    for bad in (0, -2, 2.5, "4"):
+        with pytest.raises(SystemExit):
+            cli.workers(Namespace(workers=None), sim(bad))
+    seen = []
+    monkeypatch.setattr(cli, "cmd_evolve", lambda a, s: seen.append(cli.workers(a, s)))
+    monkeypatch.setattr(cli, "cmd_resume", lambda a, s: seen.append(cli.workers(a, s)))
+    cli.main(["evolve", "--workers", "3"])
+    cli.main(["resume", "--workers", "5"])
+    cli.main(["evolve", "--processes", "6"])                       # the old name still works
+    assert seen == [3, 5, 6]

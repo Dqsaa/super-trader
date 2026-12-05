@@ -76,7 +76,8 @@ python -m supertrader show-champion                # newest run's champion with 
 python -m supertrader final-test <run id>          # THE ONLY way to see test + held-out scores; logged as a peek
 ```
 Evolution options: `--population` (200), `--generations` (50, or no limit with `--hours`), `--hours` (total, split
-evenly between seeds), `--seed` (42), `--seeds` (1), `--bars` (hourly/daily), `--processes` (all threads but 2).
+evenly between seeds), `--seed` (42), `--seeds` (1), `--bars` (hourly/daily), `--workers` (default `evolution.workers` in
+`config/sim.json`, null = all threads but 2; lower it if the CPU runs hot; `--processes` still works as an alias).
 Each run also stops early when the best validation score hasn't improved for `patience` (50) generations.
 `resume` takes a run id (default: newest) and new TOTAL limits per run. Ctrl+C stops after saving and prints the
 training/validation summary. Same seed + same data + same code = same run (checked: also across a resume).
@@ -191,6 +192,9 @@ Evolution (Part 2)
   target 26.3%): train +0.099R, validation +0.243R; after tax per $1,000: train -$7.88, validation +$23.25
   (defaults -$47.92 / -$2.81); average position ~$500 (no more betting small). 3-seed check (8 generations):
   all dip_buy (lookback 78-100, entry -1.5 to -2.1 sd), validation +0.03R to +0.24R, genes spread 15-56%: "disagree".
+- 2026-12-05 (later): CPU hit 90°C during evolve, so `--workers N` on evolve/resume plus a default in
+  `config/sim.json` (`evolution.workers`, null = all threads but 2). Same seed = same result whatever the worker
+  count (tested). 58 tests pass.
 - Next: (1) overnight: `python -m supertrader evolve --seeds 10 --population 1000 --hours 4 && python -m
   supertrader evolve --seeds 10 --population 1000 --hours 4 --bars daily`, then read both seeds comparisons.
   (2) Only if a batch's champions agree, `final-test` that batch's best-validation champion (one peek).

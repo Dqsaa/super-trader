@@ -340,6 +340,16 @@ def group_dirs(group):
     return [os.path.join(RUNS, d) for d in sorted(names, key=lambda d: int(d.rsplit("seed", 1)[1]))]
 
 
+def workers(a, sim):
+    """How many worker processes evolve/resume use: --workers, else config/sim.json evolution.workers,
+    else all CPU threads but 2. Fewer workers = slower runs but a cooler CPU."""
+    n = a.workers if a.workers is not None else sim["evolution"].get("workers")
+    n = n if n is not None else max(1, (os.cpu_count() or 1) - 2)
+    if not isinstance(n, int) or n < 1:
+        raise SystemExit(f"workers must be a whole number of at least 1 (got {n!r})")
+    return n
+
+
 def run_all(dirs, train, processes, overrides):
     """Run (or resume) each run in turn and print its training/validation summary.
     Ctrl+C stops the whole batch. Returns True when every run has finished."""
@@ -374,6 +384,7 @@ def print_seeds(group):
 def cmd_evolve(a, sim):
     if a.population < 10 or a.seeds < 1:
         raise SystemExit("--population must be at least 10 and --seeds at least 1")
+    procs = workers(a, sim)
     interval = BARS[a.bars]
     rails = load_rails(sim["rails_pct_of_budget"])
     bars, ref = load_data(normal_tickers(sim), interval)       # held-out stocks aren't even loaded
@@ -392,14 +403,15 @@ def cmd_evolve(a, sim):
         evolve.save_state(dirs[-1], state)
     limits = " or ".join(filter(None, [gens and f"{gens} generations", hours and f"{hours:g} hours"]))
     print(f"{a.seeds} run(s) of {a.population} bots on {a.bars} bars, {len(train)} training stocks, "
-          f"{a.processes} processes. Each run stops after {limits}, or early if validation stalls for "
+          f"{procs} workers. Each run stops after {limits}, or early if validation stalls for "
           f"{sim['evolution']['patience']} generations.\nTrain {cuts['start'][:10]}..{cuts['val'][:10]}, validation "
           f"..{cuts['test'][:10]}. Test dates and held-out stocks stay hidden (see final-test). Ctrl+C stops.")
-    if run_all(dirs, train, a.processes, {}) and group:
+    if run_all(dirs, train, procs, {}) and group:
         print_seeds(group)
 
 
 def cmd_resume(a, sim):
+    procs = workers(a, sim)    # from today's config/sim.json, not the run's frozen copy: it's a machine setting
     state = evolve.load_state(run_dir_of(a.run))
     dirs = group_dirs(state["group"]) if state["group"] else [run_dir_of(a.run)]
     overrides = {k: v for k, v in (("max_generations", a.generations), ("hours", a.hours)) if v}
@@ -409,7 +421,8 @@ def cmd_resume(a, sim):
     if evolve.fingerprint(train) != state["fingerprint"]:
         raise SystemExit("The cached data changed since this run started (a new download?), so its scores would no "
                          "longer match.\nStart a new run with: python -m supertrader evolve")
-    if run_all(dirs, train, a.processes, overrides) and state["group"]:
+    print(f"Resuming with {procs} workers.")
+    if run_all(dirs, train, procs, overrides) and state["group"]:
         print_seeds(state["group"])
 
 
@@ -459,7 +472,7 @@ def main(argv=None):
     n.add_argument("--genomes", type=int, default=320, help="random strategies to score (default 320)")
     n.add_argument("--processes", type=int, default=0, help="default: all CPU threads")
 
-    procs = max(1, (os.cpu_count() or 1) - 2)
+    w_help = "worker processes (default: evolution.workers in config/sim.json, else all CPU threads but 2)"
     e = sub.add_parser("evolve", help="breed strategies with a genetic algorithm (Part 2)")
     e.add_argument("--population", type=int, default=200, help="bots per generation (default 200)")
     e.add_argument("--generations", type=int, help="stop after this many (default 50, or no limit with --hours)")
@@ -467,13 +480,13 @@ def main(argv=None):
     e.add_argument("--seed", type=int, default=42, help="same seed + same data = same run (default 42)")
     e.add_argument("--seeds", type=int, default=1, help="run this many seeds (seed, seed+1, ...) and compare champions")
     e.add_argument("--bars", default="hourly", choices=sorted(BARS), help="hourly (~2.9 years) or daily (decades)")
-    e.add_argument("--processes", type=int, default=procs, help=f"default: all CPU threads but 2 ({procs})")
+    e.add_argument("--workers", "--processes", dest="workers", type=int, help=w_help)
 
     r = sub.add_parser("resume", help="continue an evolution run or a whole --seeds batch (after a crash or Ctrl+C)")
     r.add_argument("run", nargs="?", help="run id or folder (default: the newest in data/runs)")
     r.add_argument("--generations", type=int, help="new TOTAL generation limit for each run")
     r.add_argument("--hours", type=float, help="new TOTAL time limit for each run")
-    r.add_argument("--processes", type=int, default=procs)
+    r.add_argument("--workers", "--processes", dest="workers", type=int, help=w_help)
 
     s = sub.add_parser("show-champion", help="a run's champion and its training/validation scores")
     s.add_argument("run", nargs="?", help="run id or folder (default: the newest in data/runs)")

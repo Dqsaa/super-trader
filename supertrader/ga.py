@@ -13,6 +13,7 @@ One generation (next_generation):
        children   two parents picked by tournament -> crossover (mix their genes) -> mutation (small
                   random nudges) -> clipped back into each gene's range
        immigrants a few brand-new random bots, so fresh ideas keep coming in
+Genes listed in `fixed_genes` (size_frac = 1: the rails already control risk) never change.
 """
 import json
 
@@ -26,16 +27,22 @@ def key(bot):
     return bot["strategy"] + json.dumps(bot["params"], sort_keys=True)
 
 
-def random_bot(species, rng):
-    return {"strategy": species, "params": check_params(species, random_params(species, rng))}
+def _fixed(species, fixed):
+    """The fixed genes (e.g. {"size_frac": 1.0}) that this species has."""
+    return {g: v for g, v in (fixed or {}).items() if g in STRATEGIES[species]["genes"]}
 
 
-def initial_population(size, species, rng):
+def random_bot(species, rng, fixed=None):
+    return {"strategy": species,
+            "params": check_params(species, random_params(species, rng) | _fixed(species, fixed))}
+
+
+def initial_population(size, species, rng, fixed=None):
     """Random bots, dealt out evenly across the species (ma_cross, dip_buy, ma_cross, ...)."""
-    return [random_bot(species[i % len(species)], rng) for i in range(size)]
+    return [random_bot(species[i % len(species)], rng, fixed) for i in range(size)]
 
 
-def mutate(species, params, rng, rate, sigma):
+def mutate(species, params, rng, rate, sigma, fixed=None):
     """Each gene, with probability `rate`, gets a random nudge: a bell-curve draw whose spread is
     sigma x the gene's range (sigma 0.1 on stop_pct's 0.5..15 range = a typical nudge of ~1.5).
     check_params then clips it back into the range and rounds whole-number genes."""
@@ -43,7 +50,7 @@ def mutate(species, params, rng, rate, sigma):
     for g, (_, lo, hi, _) in STRATEGIES[species]["genes"].items():
         if rng.random() < rate:
             out[g] = out[g] + rng.normal(0.0, sigma * (hi - lo))
-    return check_params(species, out)
+    return check_params(species, out | _fixed(species, fixed))
 
 
 def crossover(a, b, rng):
@@ -75,11 +82,11 @@ def seats(pop, species, size, min_share, top_frac):
 def next_generation(pop, size, evo, rng):
     """Breed the next population from a scored one. Elites keep their scores; every other bot is new
     and gets scored next generation. evo = the "evolution" settings from config/sim.json."""
-    new = []
+    new, fixed = [], evo.get("fixed_genes")
     for sp, n in seats(pop, evo["species"], size, evo["min_species_share"], evo["top_frac"]).items():
         members = sorted((b for b in pop if b["strategy"] == sp), key=lambda b: -b["fitness"])
         if not members:            # species died out (only possible with min_species_share 0): restart it
-            new += [random_bot(sp, rng) for _ in range(n)]
+            new += [random_bot(sp, rng, fixed) for _ in range(n)]
             continue
         elites = [dict(b) for b in members[:min(evo["elites"], n)]]
         n_random = min(n - len(elites), round(n * evo["immigrants"]))
@@ -91,23 +98,25 @@ def next_generation(pop, size, evo, rng):
             else:
                 genes = mom["params"]
             children.append({"strategy": sp,
-                             "params": mutate(sp, genes, rng, evo["mutation_rate"], evo["mutation_sigma"])})
-        new += elites + children + [random_bot(sp, rng) for _ in range(n_random)]
+                             "params": mutate(sp, genes, rng, evo["mutation_rate"], evo["mutation_sigma"], fixed)})
+        new += elites + children + [random_bot(sp, rng, fixed) for _ in range(n_random)]
     return new
 
 
 def fitness(rows, fit):
-    """Risk-adjusted score of one bot, from its backtests on the training stocks (one metrics dict each).
+    """Score of one bot, from its backtests on the training stocks (one metrics dict per stock).
 
-    For each stock:  after-cost, after-tax return
-                     - drawdown_weight x its max drawdown     (a bumpy ride costs points)
-                     - few_trades_penalty x the shortfall     (under min_trades trades = too little evidence)
-    The bot's fitness is the MEDIAN of those: the typical stock decides, so one lucky stock can't carry it.
-    Example: +4% return, 6% drawdown, 12 trades -> 0.04 - 0.5 x 0.06 = +1% (with the default weights)."""
+    For each stock:  after-tax expectancy in R = the average trade's profit divided by the money that trade
+                     risked (its max loss at the stop), after costs; profits taxed, losses not refunded.
+                     +0.10R = the average trade earned 10% of what it risked. A plain stop-out is about -1R.
+                     - few_trades_penalty x the shortfall below min_trades (too little evidence: a few lucky trades)
+    The bot's fitness is the MEDIAN of those, so one lucky stock can't carry it. R doesn't depend on position
+    size, so a bot can't score better just by betting smaller.
+    Example: +0.30R on a stock with 5 trades and min_trades 10 -> 0.30 - 1.0 x 0.5 = -0.20R."""
     if not rows:
         raise ValueError("no training stocks to score on")
-    scores = [m["after_tax_return"] - fit["drawdown_weight"] * m["max_drawdown"]
-              - fit["few_trades_penalty"] * max(0.0, 1 - m["trades"] / fit["min_trades"]) for m in rows]
+    scores = [m["expectancy_r_after_tax"] - fit["few_trades_penalty"] * max(0.0, 1 - m["trades"] / fit["min_trades"])
+              for m in rows]
     return float(np.median(scores))
 
 

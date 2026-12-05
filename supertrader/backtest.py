@@ -81,7 +81,7 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
     unsettled = []                # [(trading-day number it settles on, amount)]
     unsettled_total = 0.0
     qty = 0
-    entry_px = entry_fee = entry_slip = stop_px = tp_px = 0.0
+    entry_px = entry_fee = entry_slip = stop_px = tp_px = entry_risk = 0.0
     entry_i = -1
     cur_day, trades_today, risk_today = -1, 0, 0.0
     daytrades = []                # trading-day numbers of same-day round trips (for the PDT count)
@@ -114,7 +114,8 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
         fees_paid += fee
         trades.append({"entry_time": times[entry_i], "exit_time": times[i], "qty": qty,
                        "entry_price": entry_px, "exit_price": fill, "pnl": pnl,
-                       "fees": entry_fee + fee, "slippage": entry_slip + exit_slip, "reason": why})
+                       "fees": entry_fee + fee, "slippage": entry_slip + exit_slip, "reason": why,
+                       "risk": entry_risk, "r": pnl / entry_risk})     # r: profit in units of the money risked
         qty = 0
 
     for i in range(start, end):
@@ -165,7 +166,7 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
                 if why:
                     blocked[why] = blocked.get(why, 0) + 1
                 else:
-                    qty, entry_px, entry_fee, entry_i = n, fill, fee, i
+                    qty, entry_px, entry_fee, entry_i, entry_risk = n, fill, fee, i, trade_risk
                     stop_px, tp_px = stop, fill * (1 + tp_pct)
                     entry_slip = n * o[i] * s
                     cash -= n * fill + fee
@@ -202,6 +203,9 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
     bh = buy_and_hold(o, c, sl, start, end, cfg, rails)
     tax = acct["tax_rate"]
     wins = sum(1 for t in trades if t["pnl"] > 0)
+    # Expectancy in R: the average trade's profit divided by what it risked (its max loss at the stop, fees
+    # included). It doesn't depend on position size. Tax: profits taxed, losses not refunded, like the returns.
+    exp_r = float(np.mean([t["r"] for t in trades])) if trades else 0.0
     return {
         "total_return": ret, "after_tax_return": after_tax(ret, tax),
         "bh_return": bh, "bh_after_tax_return": after_tax(bh, tax),
@@ -211,6 +215,7 @@ def run_backtest(bars, strategy, params, cfg, rails, start=0, end=None):
         "slippage_paid": slip_paid, "fees_paid": fees_paid, "costs_paid": slip_paid + fees_paid,
         "blocked": blocked, "gap_overshoots": over["gap"], "slippage_overshoots": over["slippage"],
         "worst_trade": min((t["pnl"] for t in trades), default=0.0),
+        "expectancy_r": exp_r, "expectancy_r_after_tax": after_tax(exp_r, tax),
     }, trades
 
 

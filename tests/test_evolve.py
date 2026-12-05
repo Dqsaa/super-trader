@@ -1,22 +1,24 @@
 """Part 2 (evolution): gene operators stay in range, runs are reproducible, fitness uses the train slice only,
-test and held-out data are never touched during evolution, and checkpoint/resume works."""
+test and held-out data are never touched during evolution, checkpoint/resume and early stopping work."""
 import copy
 import csv
 
 import numpy as np
 import pytest
 
-from helpers import costs, rails, scramble_after, walk
-from supertrader import evolve, ga
-from supertrader.cli import evolution_report
+from helpers import P, bars, costs, day, rails, scramble_after, walk
+from supertrader import evolve, ga, tradelog
+from supertrader.backtest import run_backtest
+from supertrader.cli import compare_seeds, final_test_report, run_summary
+from supertrader.data import make_bars
 from supertrader.strategies import STRATEGIES
 
 SPECIES = ["ma_cross", "dip_buy"]
 SIM = {**costs(fractional_shares=True), "train_frac": 0.7, "universe": {"holdout": ["HOLD"]},
        "evolution": {"species": SPECIES, "min_species_share": 0.25, "top_frac": 0.2, "elites": 1, "tournament": 3,
                      "crossover_rate": 0.7, "mutation_rate": 0.3, "mutation_sigma": 0.1, "immigrants": 0.1,
-                     "hall_of_fame": 5, "val_frac": 0.25,
-                     "fitness": {"drawdown_weight": 0.5, "min_trades": 3, "few_trades_penalty": 0.05}}}
+                     "hall_of_fame": 5, "val_frac": 0.25, "fixed_genes": {"size_frac": 1.0}, "patience": None,
+                     "fitness": {"min_trades": 3, "few_trades_penalty": 1.0}}}
 DAYS = 150
 
 
@@ -25,17 +27,34 @@ def market(seed=0):
     return {sym: walk(DAYS, seed + i) for i, sym in enumerate(["AAA", "BBB", "CCC", "HOLD"])}
 
 
-def start(data, seed=1, gens=3, population=16):
-    cuts = evolve.cut_times(data["AAA"]["time"], SIM)
-    train = evolve.training_data(data, cuts, SIM["universe"]["holdout"])
-    state = evolve.new_state("test", copy.deepcopy(SIM), rails(), cuts, evolve.fingerprint(train), "1h", seed,
+def daily_market(seed=0, n=600):
+    """The same four tickers as daily bars (one bar per business day)."""
+    times = __import__("pandas").bdate_range("2000-01-03", periods=n).strftime("%Y-%m-%d")
+    out = {}
+    for i, sym in enumerate(["AAA", "BBB", "CCC", "HOLD"]):
+        h = walk(n // 7 + 1, seed + i)        # reuse the hourly walk's prices, one per day
+        o, hi, lo, c = (h[k][:n] for k in ("open", "high", "low", "close"))
+        out[sym] = make_bars(times, o, hi, lo, c, np.full(n, 1e6), np.full(n, 1e10), False)
+    return out
+
+
+def start(data, seed=1, gens=3, population=16, interval="1h", **evo):
+    sim = copy.deepcopy(SIM)
+    sim["evolution"].update(evo)
+    cuts = evolve.cut_times(data["AAA"]["time"], sim)
+    train = evolve.training_data(data, cuts, sim["universe"]["holdout"])
+    state = evolve.new_state("test", sim, rails(), cuts, evolve.fingerprint(train), interval, seed,
                              population, gens, None)
     return state, train
 
 
 def run(tmp_path, data, name="run", processes=1, **kw):
+    return run_why(tmp_path, data, name, processes, **kw)[0]
+
+
+def run_why(tmp_path, data, name="run", processes=1, **kw):
     state, train = start(data, **kw)
-    return evolve.evolve(state, str(tmp_path / name), train, processes, db=str(tmp_path / "evo.sqlite"))[0]
+    return evolve.evolve(state, str(tmp_path / name), train, processes, db=str(tmp_path / "evo.sqlite"))
 
 
 def outcome(state):
@@ -68,13 +87,30 @@ def test_crossover_never_mixes_two_species():
         ga.crossover(ga.random_bot("ma_cross", rng), ga.random_bot("dip_buy", rng), rng)
 
 
-def test_fitness_is_the_median_stock_with_risk_penalties():
-    fit = SIM["evolution"]["fitness"]
-    ok = {"after_tax_return": 0.01, "max_drawdown": 0.0, "trades": 10}
-    assert ga.fitness([dict(ok, after_tax_return=0.80), ok, ok, ok, ok], fit) == pytest.approx(0.01)  # one lucky stock
-    assert ga.fitness([dict(ok, max_drawdown=0.04)], fit) == pytest.approx(0.01 - 0.5 * 0.04)
-    assert ga.fitness([dict(ok, trades=0)], fit) == pytest.approx(0.01 - 0.05)       # never traded: full penalty
-    assert ga.fitness([dict(ok, trades=1)], fit) == pytest.approx(0.01 - 0.05 * 2 / 3)
+def test_expectancy_is_profit_per_trade_in_units_of_risk():
+    # Flat at 100, then a clean stop-out: price drops through the 2% stop during one bar (no gap).
+    rows = [(t, 100.0, 100.0, 100.0, 100.0) for t in day("2025-03-03")]
+    rows[3] = (rows[3][0], 100.0, 100.0, 97.0, 97.5)
+    m, trades = run_backtest(bars(rows, enter=[1]), "scripted", P, costs(), rails())
+    t = trades[0]
+    assert t["reason"] == "stop" and t["r"] == pytest.approx(t["pnl"] / t["risk"])
+    assert -1.0 <= t["r"] < -0.9          # a stop-out loses about 1R: never more (the risk includes fees + worst slippage)
+    assert t["risk"] <= 10.0              # the money risked is at most the $10 max loss
+    assert m["expectancy_r"] == pytest.approx(t["r"]) and m["expectancy_r_after_tax"] == m["expectancy_r"]
+
+
+def test_fitness_is_the_median_stock_with_a_few_trades_penalty():
+    fit = SIM["evolution"]["fitness"]                     # min_trades 3, penalty 1R
+    ok = {"expectancy_r_after_tax": 0.10, "trades": 10}
+    assert ga.fitness([dict(ok, expectancy_r_after_tax=3.0), ok, ok, ok, ok], fit) == pytest.approx(0.10)  # lucky stock
+    assert ga.fitness([dict(ok, trades=0, expectancy_r_after_tax=0.0)], fit) == pytest.approx(-1.0)  # never traded
+    assert ga.fitness([dict(ok, trades=1, expectancy_r_after_tax=2.0)], fit) == pytest.approx(2.0 - 2 / 3)  # 1 lucky trade
+
+
+def test_size_frac_stays_fixed_at_100_percent_during_evolution(tmp_path):
+    state = run(tmp_path, market(), gens=3)
+    bots = state["population"] + state["hall_of_fame"] + [state["champion"]]
+    assert all(b["params"]["size_frac"] == 1.0 for b in bots)
 
 
 def test_a_losing_species_keeps_its_minimum_share():
@@ -141,16 +177,53 @@ def test_worker_processes_give_the_same_result(tmp_path):
     assert outcome(run(tmp_path, data, "one", gens=2)) == outcome(run(tmp_path, data, "pool", processes=2, gens=2))
 
 
-def test_final_report_scores_all_four_periods(tmp_path):
+def test_run_summary_shows_training_data_only_and_final_test_shows_everything(tmp_path):
     data = market()
-    state = run(tmp_path, data, gens=2)
+    state, train = start(data, gens=2)
+    state, why = evolve.evolve(state, str(tmp_path / "r"), train, db=str(tmp_path / "evo.sqlite"))
     ch, fit = state["champion"], SIM["evolution"]["fitness"]
+    summary = run_summary(state, train, why)
+    assert "\n  validation " in summary and "\n  test " not in summary and "holdout" not in summary
     rows = evolve.period_rows(state, data, ch["strategy"], ch["params"])
     assert [len(rows[p]) for p in evolve.PERIODS] == [3, 3, 3, 1]
     assert ga.fitness(rows["train"], fit) == pytest.approx(ch["fitness"])        # same numbers as during evolution
     assert ga.fitness(rows["validation"], fit) == pytest.approx(ch["val"])
-    text = evolution_report(state, data)
-    assert "CHAMPION" in text and "holdout" in text and "WARNING (luck)" in text
+    text, scores = final_test_report(state, data, 1, 1)
+    assert "holdout" in text and "peek #1" in text and scores["test_fitness"] == pytest.approx(ga.fitness(rows["test"], fit))
+
+
+def test_every_final_test_is_logged_as_a_peek(tmp_path):
+    db = str(tmp_path / "evo.sqlite")
+    state = run(tmp_path, market(), gens=1)
+    scores = dict.fromkeys(("test_fitness", "holdout_fitness", "test_after_tax", "holdout_after_tax"), 0.0)
+    assert tradelog.count_final_tests("test", db) == (0, 0)
+    tradelog.log_final_test(state, scores, "report", db)
+    tradelog.log_final_test(dict(state, run_id="other"), scores, "report", db)
+    assert tradelog.count_final_tests("test", db) == (2, 1)
+
+
+def test_early_stop_when_validation_stalls(tmp_path):
+    state, why = run_why(tmp_path, market(), gens=500, patience=3)
+    assert "early stop" in why and state["gen"] - state["champion"]["gen"] == 3 and state["gen"] < 500
+
+
+def test_evolves_on_daily_bars_too(tmp_path):
+    data = daily_market()
+    state = run(tmp_path, data, gens=2, interval="1d")
+    assert state["gen"] == 2 and state["champion"] is not None
+    assert all(len(d["bars"]["time"][0]) == 10 for d in evolve.training_data(data, state["cuts"], ["HOLD"]).values())
+
+
+def test_seed_comparison_says_whether_champions_agree():
+    def st(seed, fast, val):
+        return {"seed": seed, "gen": 9, "interval": "1h", "sim": SIM,
+                "champion": {"strategy": "ma_cross", "fitness": 0.1, "val": val,
+                             "params": {"fast": fast, "slow": 40, "stop_pct": 3.0, "take_profit_pct": 6.0, "size_frac": 1.0}}}
+    assert "champions agree" in compare_seeds([st(1, 10, 0.05), st(2, 11, 0.07), st(3, 10, 0.06)])
+    far = [st(1, 10, 0.05), st(2, 11, 0.07), dict(st(3, 10, 0.06), champion=dict(st(3, 10, 0.06)["champion"],
+           strategy="dip_buy", params={"lookback": 20, "entry_z": -2.0, "exit_z": 0.0, "stop_pct": 3.0,
+                                       "take_profit_pct": 6.0, "size_frac": 1.0}))]
+    assert "champions disagree" in compare_seeds(far)
 
 
 def test_ctrl_c_mid_generation_falls_back_to_the_last_checkpoint(tmp_path, monkeypatch):
@@ -168,3 +241,12 @@ def test_ctrl_c_mid_generation_falls_back_to_the_last_checkpoint(tmp_path, monke
     stopped, why = evolve.evolve(state, str(tmp_path / "r"), train, db=str(tmp_path / "evo.sqlite"))
     assert why == "you pressed Ctrl+C" and stopped["gen"] == 2
     assert outcome(stopped) == outcome(evolve.load_state(str(tmp_path / "r")))
+
+
+def test_a_seeds_batch_is_found_in_seed_order(tmp_path, monkeypatch):
+    from supertrader import cli
+    monkeypatch.setattr(cli, "RUNS", str(tmp_path))
+    for name in ("g-seed9", "g-seed10", "g-seed8", "other-seed1"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "g-seeds.txt").write_text("the saved comparison is a file, not a run")
+    assert [p.rsplit("-", 1)[1] for p in cli.group_dirs("g")] == ["seed8", "seed9", "seed10"]

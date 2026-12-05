@@ -1,4 +1,4 @@
-"""Command line:  python -m supertrader download | backtest | bench | evolve | resume | show-champion
+"""Command line:  python -m supertrader download | backtest | bench | evolve | resume | show-champion | final-test
 (add -h to any for help)."""
 import argparse
 import datetime
@@ -6,12 +6,13 @@ import json
 import multiprocessing as mp
 import os
 import time
+from collections import Counter
 
 import numpy as np
 
 from . import data, evolve, ga, tradelog
 from .backtest import evaluate, run_backtest, split_points, summarize
-from .rails import load_rails, make_rails
+from .rails import load_rails
 from .strategies import STRATEGIES, check_params, describe, random_params
 
 SIM = os.path.join("config", "sim.json")
@@ -168,85 +169,144 @@ def cmd_bench(a, sim):
 
 
 # ---- evolution (Part 2) ----------------------------------------------------------------------------------
+BARS = {"hourly": "1h", "daily": "1d"}
+
+
 def genes_text(params):
     return ", ".join(f"{k}={v:g}" for k, v in params.items())
 
 
-def evolution_report(state, bars):
-    """The final report of a run: the champion vs its untuned default genes vs buy & hold, on train,
-    validation, test and holdout. It scores test and holdout, so it runs once per run end."""
-    sim, rails, champ = state["sim"], make_rails(state["rails"]), state["champion"]
-    sp, budget, tax, fit = champ["strategy"], rails["budget"], sim["account"]["tax_rate"], sim["evolution"]["fitness"]
-    default = check_params(sp, {})
-    ch = evolve.period_rows(state, bars, sp, champ["params"])
-    de = evolve.period_rows(state, bars, sp, default)
-    avg = lambda rows, k: float(np.mean([r[k] for r in rows])) if rows else float("nan")
-    c, end = state["cuts"], max(str(b["time"][-1]) for b in bars.values())
-    months = (datetime.date.fromisoformat(end[:10]) - datetime.date.fromisoformat(c["test"][:10])).days / 30.4
-    took = state["elapsed"] / 60
-    L = [f"EVOLUTION RUN {state['run_id']}: {state['gen']} generations in "
-         f"{f'{took:.0f} min' if took < 90 else f'{took / 60:.1f} h'}, "
-         f"{state['evals']:,} bots scored on training data, {state['val_evals']:,} validation exams",
-         f"\nCHAMPION: a {sp} bot from generation {champ['gen']} (the best validation score of the run, "
-         f"not simply the last generation)",
-         describe(sp, champ["params"], state["interval"]),
-         f"Genes: {genes_text(champ['params'])}",
-         f"Untuned default {sp} genes, for comparison: {genes_text(default)}",
-         f"\nAverage result per ${budget:,.0f} account (each stock trades in its own account), after all costs.",
-         f"Periods: train {c['start'][:10]}..{c['val'][:10]}, validation ..{c['test'][:10]}, test ..{end[:10]} "
-         f"(~{months:.0f} months); holdout = {len(ch['holdout'])} held-out stocks over the test dates."]
-    for label, k, bk in (("BEFORE TAX", "total_return", "bh_return"),
-                         (f"AFTER {tax:.0%} TAX", "after_tax_return", "bh_after_tax_return")):
-        L.append(f"\n{label:14}{'stocks':>5}{'champion':>21}{'default genes':>21}{'buy & hold':>21}")
-        for p in evolve.PERIODS:
-            vals = (avg(ch[p], k), avg(de[p], k), avg(ch[p], bk))
-            L.append(f"  {p:10}{len(ch[p]):>7}" + "".join(f"{pct(x):>9}{usd(x * budget):>12}" for x in vals))
-    L.append(f"\nRISK        {'fitness: champion':>19}{'default':>9}{'trades/stock':>14}{'max drawdown':>14}"
-             f"{'win rate':>10}{'avg position':>14}")
-    for p in evolve.PERIODS:
+def rr(x):
+    """An expectancy in R, e.g. +0.052R."""
+    return f"{x:+.3f}R"
+
+
+def _header(state, why=None):
+    """Who the champion is, in plain English, plus the run's basics."""
+    champ, budget, c = state["champion"], state["rails"]["budget"], state["cuts"]
+    sp, took = champ["strategy"], state["elapsed"] / 60
+    bars = "hourly" if state["interval"] == "1h" else "daily"
+    return [f"EVOLUTION RUN {state['run_id']} ({bars} bars, seed {state['seed']}): {state['gen']} generations in "
+            f"{f'{took:.0f} min' if took < 90 else f'{took / 60:.1f} h'}" + (f", stopped because {why}" if why else ""),
+            f"{state['evals']:,} bots scored on training data, {state['val_evals']:,} validation exams.",
+            f"\nCHAMPION: a {sp} bot from generation {champ['gen']} (the best validation score of the run, "
+            f"not simply the last generation)",
+            describe(sp, champ["params"], state["interval"]),
+            f"Genes: {genes_text(champ['params'])}",
+            f"Untuned default {sp} genes, for comparison: {genes_text(check_params(sp, {}))}",
+            f"\nPeriods: train {c['start'][:10]}..{c['val'][:10]}, validation ..{c['test'][:10]}. Money = average per "
+            f"${budget:,.0f} account (each stock trades in its own account), after all costs."]
+
+
+def results_tables(state, ch, de, periods):
+    """Signal quality in R (what evolution optimizes) and money per account: champion vs default genes vs B&H."""
+    sim, budget = state["sim"], state["rails"]["budget"]
+    fit, tax = sim["evolution"]["fitness"], sim["account"]["tax_rate"]
+    avg = lambda rows, k: float(np.mean([x[k] for x in rows])) if rows else float("nan")
+    L = [f"\nSIGNAL QUALITY{'stocks':>8}{'fitness: champion':>19}{'default':>9}{'trades/stock':>14}"
+         f"{'win rate':>10}{'avg position':>14}"]
+    for p in periods:
         if ch[p]:
-            n = sum(r["trades"] for r in ch[p])
-            wins = sum(r["win_rate"] * r["trades"] for r in ch[p])
-            L.append(f"  {p:10}{pct(ga.fitness(ch[p], fit)):>19}{pct(ga.fitness(de[p], fit)):>9}"
-                     f"{n / len(ch[p]):>14.1f}{avg(ch[p], 'max_drawdown'):>14.1%}{(wins / n if n else 0):>10.0%}"
+            n = sum(x["trades"] for x in ch[p])
+            wins = sum(x["win_rate"] * x["trades"] for x in ch[p])
+            L.append(f"  {p:12}{len(ch[p]):>8}{rr(ga.fitness(ch[p], fit)):>19}{rr(ga.fitness(de[p], fit)):>9}"
+                     f"{n / len(ch[p]):>14.1f}{(wins / n if n else 0):>10.0%}"
                      f"{'$' + format(avg(ch[p], 'avg_position'), ',.0f'):>14}")
-    L.append(f"  fitness = the typical (median) stock's after-tax return, minus {fit['drawdown_weight']:g} x its max "
-             f"drawdown, minus a penalty for\n  under {fit['min_trades']} trades. A big drop from train to test is the "
-             f"classic sign of memorizing.")
-    return "\n".join(L + ["", verdict(state, ch, de, budget, months), "", WARNING])
+    L.append(f"  fitness = the typical (median) stock's average profit per trade, in units of the money that trade "
+             f"risked (R),\n  after costs and {tax:.0%} tax, minus a penalty under {fit['min_trades']} trades. "
+             f"+0.10R = the average trade earned 10% of what it risked.")
+    for label, k, bk in (("MONEY, BEFORE TAX", "total_return", "bh_return"),
+                         (f"MONEY, AFTER {tax:.0%} TAX", "after_tax_return", "bh_after_tax_return")):
+        L.append(f"\n{label:20}{'champion':>21}{'default genes':>21}{'buy & hold':>21}")
+        for p in periods:
+            vals = (avg(ch[p], k), avg(de[p], k), avg(ch[p], bk))
+            L.append(f"  {p:18}" + "".join(f"{pct(x):>9}{usd(x * budget):>12}" for x in vals))
+    return L
 
 
-def verdict(state, ch, de, budget, months):
-    """The luck warning, and what the two honest scores (test, holdout) suggest."""
-    m = lambda rows, k="after_tax_return": float(np.mean([r[k] for r in rows])) if rows else 0.0
-    t, h, dt, dh = m(ch["test"]), m(ch["holdout"]), m(de["test"]), m(de["holdout"])
-    out = [f"WARNING (luck): this run scored {state['evals']:,} bots. Try that many and some look great on old data "
-           f"by pure chance,\nlike flipping thousands of coins: a few land heads ten times in a row. Train and "
-           f"validation helped PICK this bot,\nso its scores there are inflated. Only test and holdout are honest, "
-           f"because they were looked at once, at the end."]
-    if state["reported_gen"] is not None:
-        out.append("NOTE: this run was resumed after an earlier final report, so test and holdout were already seen "
-                   "once:\nthey are less honest than in a fresh run.")
+def run_summary(state, train, why):
+    """End-of-run report from TRAINING data only (train + validation). Test and holdout stay hidden."""
+    sp, params = state["champion"]["strategy"], state["champion"]["params"]
+    bars = {s: d["bars"] for s, d in train.items()}
+    ch = evolve.period_rows(state, bars, sp, params, evolve.TRAIN_VAL)
+    de = evolve.period_rows(state, bars, sp, check_params(sp, {}), evolve.TRAIN_VAL)
+    return "\n".join(_header(state, why) + results_tables(state, ch, de, evolve.TRAIN_VAL) + [
+        f"\nBoth scores are optimistic: evolution fitted the training period, and validation picked this bot out of "
+        f"{state['val_evals']:,} exams.\nTest and held-out scores are hidden on purpose. To peek (every peek is "
+        f"logged): python -m supertrader final-test {state['run_id']}"])
+
+
+def final_test_report(state, bars, peek, peek_run):
+    """The champion on all four periods, test and holdout included. Returns (text, scores for the peek log)."""
+    sp, params, fit = state["champion"]["strategy"], state["champion"]["params"], state["sim"]["evolution"]["fitness"]
+    ch = evolve.period_rows(state, bars, sp, params)
+    de = evolve.period_rows(state, bars, sp, check_params(sp, {}))
+    end = max(str(b["time"][-1]) for b in bars.values())
+    months = (datetime.date.fromisoformat(end[:10]) - datetime.date.fromisoformat(state["cuts"]["test"][:10])).days / 30.4
+    m = lambda rows, k="after_tax_return": float(np.mean([x[k] for x in rows])) if rows else 0.0
+    f = lambda rows: ga.fitness(rows, fit) if rows else 0.0
+    scores = {"test_fitness": f(ch["test"]), "holdout_fitness": f(ch["holdout"]),
+              "test_after_tax": m(ch["test"]), "holdout_after_tax": m(ch["holdout"])}
+    L = _header(state) + [f"Test ..{end[:10]} (~{months:.0f} months); holdout = {len(ch['holdout'])} held-out stocks "
+                          f"over the test dates.",
+                          f"\nFINAL TEST: peek #{peek} overall, #{peek_run} at this run (log: table evo_final_tests)."]
+    if not evolve.stop_reason(state):
+        L.append("Note: this run hasn't finished, so its champion may still change.")
+    L += results_tables(state, ch, de, evolve.PERIODS)
+    t, h = scores["test_fitness"], scores["holdout_fitness"]
     if t > 0 and h > 0:
-        what = (f"test and holdout both made money after costs and tax. Encouraging, but it's one\n~{months:.0f}-month "
-                f"stretch, a small sample: paper-trade it before trusting it.")
+        what = (f"test and holdout both show a positive expectancy after costs and tax. Encouraging, but it's one\n"
+                f"~{months:.0f}-month stretch, a small sample: paper-trade it before trusting it.")
     elif t > 0 or h > 0:
-        what = ("mixed: one of test and holdout made money, the other didn't. Luck produces that as often\nas skill: "
-                "not proven.")
+        what = "mixed: one of test and holdout is positive, the other isn't. Luck produces that as often as skill."
     else:
-        what = ("test and holdout both lost money: what it learned in training didn't carry over to new\ndata. "
+        what = ("test and holdout are both negative: what it learned in training didn't carry over to new data.\n"
                 "That's what luck or memorizing looks like: don't trust this bot.")
-    vs = "beat" if t > dt and h > dh else "trailed" if t < dt and h < dh else "split with"
-    out.append(f"WHAT THE HONEST SCORES SAY: {what}\nAfter tax it {vs} its untuned default genes (test "
-               f"{usd(t * budget)} vs {usd(dt * budget)}, holdout {usd(h * budget)} vs {usd(dh * budget)}).\n"
-               f"Versus buy & hold on test: {usd((t - m(ch['test'], 'bh_after_tax_return')) * budget)} (bots under "
-               f"a 1% risk rail hold small positions, so they\nlag buy & hold in rising markets by design).")
-    pos, dpos = m(ch["test"], "avg_position"), m(de["test"], "avg_position")
-    if pos < dpos / 2:
-        out.append(f"Careful: its average position on test is ${pos:,.0f} vs ${dpos:,.0f} for the default genes. "
-                   f"Smaller bets shrink losses AND\ngains, so losing less than the defaults doesn't mean it found a "
-                   f"better signal.")
-    return "\n".join(out)
+    L += ["", f"WARNING (luck): this run scored {state['evals']:,} bots. Try that many and some look great on old data "
+              f"by pure chance,\nlike flipping thousands of coins: a few land heads ten times in a row. Train and "
+              f"validation helped PICK this bot,\nso its scores there are inflated. Test and holdout are honest only "
+              f"while you rarely peek: every peek that changes\nwhat you do next (tweaking settings, choosing among "
+              f"runs) leaks them into your choices. This is peek #{peek}.",
+          f"WHAT THE HONEST SCORES SAY: {what}\nAfter tax, per ${state['rails']['budget']:,.0f}: test "
+          f"{usd(scores['test_after_tax'] * state['rails']['budget'])} (default genes "
+          f"{usd(m(de['test']) * state['rails']['budget'])}, buy & hold "
+          f"{usd(m(ch['test'], 'bh_after_tax_return') * state['rails']['budget'])}); bots under a 1% risk rail hold "
+          f"small\npositions, so they lag buy & hold in rising markets by design.", "", WARNING]
+    return "\n".join(L), scores
+
+
+def compare_seeds(states):
+    """Do the champions of runs with different seeds agree? If evolution keeps finding the same idea from
+    different random starts, that's a good sign (not proof). If each seed finds a different 'best' bot, each
+    one is probably fitted to noise."""
+    ch = [s["champion"] for s in states]
+    fixed = states[0]["sim"]["evolution"].get("fixed_genes") or {}
+    L = [f"SEEDS COMPARISON ({len(states)} runs, {'hourly' if states[0]['interval'] == '1h' else 'daily'} bars, "
+         f"training + validation only)",
+         f"{'seed':>6}{'gens':>6}  {'champion':10}{'train':>9}{'val':>9}  genes"]
+    for s, c in zip(states, ch):
+        L.append(f"{s['seed']:>6}{s['gen']:>6}  {c['strategy']:10}{rr(c['fitness']):>9}{rr(c['val']):>9}  "
+                 + genes_text({g: v for g, v in c["params"].items() if g not in fixed}))
+    top, n = Counter(c["strategy"] for c in ch).most_common(1)[0]
+    same = [c["params"] for c in ch if c["strategy"] == top]
+    genes = {g: spec for g, spec in STRATEGIES[top]["genes"].items() if g not in fixed}
+    spread = {g: (max(p[g] for p in same) - min(p[g] for p in same)) / (hi - lo) for g, (_, lo, hi, _) in genes.items()}
+    vals = [c["val"] for c in ch]
+    sign = "all positive" if min(vals) > 0 else "all negative" if max(vals) < 0 else "mixed"
+    L += [f"\nSpecies: {n} of {len(ch)} champions are {top}.",
+          f"Gene spread among the {top} champions (max - min, as % of each gene's range; under 15% = they agree):\n  "
+          + ", ".join(f"{g} {x:.0%}" for g, x in spread.items()),
+          f"Validation scores: {rr(min(vals))} to {rr(max(vals))} ({sign}; similar = within 0.10R)."]
+    genes_agree = n > 1 and float(np.median(list(spread.values()))) <= 0.15
+    if n == len(ch) and genes_agree and max(vals) - min(vals) <= 0.10:
+        L.append("VERDICT: the champions agree (same species, similar genes, similar validation scores): evolution "
+                 "keeps finding\nthe same idea from different random starts. A good sign, not proof.")
+    elif n == len(ch) and genes_agree:
+        L.append("VERDICT: same species and similar genes, but their validation scores differ: partly agree.")
+    else:
+        L.append("VERDICT: the champions disagree: different seeds found different 'best' bots, so each one is "
+                 "probably fitted\nto noise in the training data.")
+    return "\n".join(L)
 
 
 def champion_text(state):
@@ -255,10 +315,9 @@ def champion_text(state):
         return f"Run {state['run_id']}: no generation has finished yet."
     return (f"Run {state['run_id']}: {state['gen']} generations so far. Champion so far: a {ch['strategy']} bot "
             f"from generation {ch['gen']}.\n{describe(ch['strategy'], ch['params'], state['interval'])}\n"
-            f"Genes: {genes_text(ch['params'])}\nFitness: training {pct(ch['fitness'])}, validation {pct(ch['val'])} "
-            f"(the typical stock's after-tax return, minus a drawdown\npenalty and a too-few-trades penalty). Test and "
-            f"holdout are scored once, when the run ends. Continue it with:\n"
-            f"  python -m supertrader resume {state['run_id']}")
+            f"Genes: {genes_text(ch['params'])}\nFitness: training {rr(ch['fitness'])}, validation {rr(ch['val'])} "
+            f"(the typical stock's average profit per trade in units of the money risked).\n"
+            f"Continue it with: python -m supertrader resume {state['run_id']}")
 
 
 def normal_tickers(sim):
@@ -269,75 +328,115 @@ def run_dir_of(run):
     """A run id or folder; default: the newest run in data/runs."""
     if run:
         return run if os.path.isdir(run) else os.path.join(RUNS, run)
-    runs = sorted(os.listdir(RUNS)) if os.path.isdir(RUNS) else []
+    runs = sorted(d for d in os.listdir(RUNS) if os.path.isdir(os.path.join(RUNS, d))) if os.path.isdir(RUNS) else []
     if not runs:
         raise SystemExit("No evolution runs yet. Start one with: python -m supertrader evolve")
     return os.path.join(RUNS, runs[-1])
 
 
+def group_dirs(group):
+    """The run folders of one `evolve --seeds N` batch, in seed order."""
+    names = (d for d in os.listdir(RUNS) if d.startswith(group + "-seed") and os.path.isdir(os.path.join(RUNS, d)))
+    return [os.path.join(RUNS, d) for d in sorted(names, key=lambda d: int(d.rsplit("seed", 1)[1]))]
+
+
+def run_all(dirs, train, processes, overrides):
+    """Run (or resume) each run in turn and print its training/validation summary.
+    Ctrl+C stops the whole batch. Returns True when every run has finished."""
+    for i, d in enumerate(dirs, 1):
+        state = evolve.load_state(d) | overrides
+        if evolve.stop_reason(state) and state["summary_gen"] == state["gen"]:
+            print(f"{state['run_id']} already finished ({evolve.stop_reason(state)}). To evolve it further, pass a "
+                  f"bigger --generations or --hours.")
+            continue
+        if len(dirs) > 1:
+            print(f"\n=== run {i} of {len(dirs)}: {state['run_id']} ===")
+        state, why = evolve.evolve(state, d, train, processes)
+        if state["champion"]:
+            text = run_summary(state, train, why)
+            evolve.save_summary(d, state, text)
+            print(f"\n{text}\n\nSaved in {d} (summary.txt, generations.csv, hall_of_fame.json, checkpoint.json) "
+                  f"and {tradelog.DB}.")
+        if why == evolve.CTRL_C:
+            print(f"Stopped. Continue with: python -m supertrader resume {state['run_id']}")
+            return False
+    return True
+
+
+def print_seeds(group):
+    text = compare_seeds([evolve.load_state(d) for d in group_dirs(group)])
+    path = os.path.join(RUNS, f"{group}-seeds.txt")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    print(f"\n{text}\n\nSaved in {path}.")
+
+
 def cmd_evolve(a, sim):
-    if a.population < 10:
-        raise SystemExit("--population must be at least 10")
+    if a.population < 10 or a.seeds < 1:
+        raise SystemExit("--population must be at least 10 and --seeds at least 1")
+    interval = BARS[a.bars]
     rails = load_rails(sim["rails_pct_of_budget"])
-    bars, ref = load_data(normal_tickers(sim), a.interval)      # held-out stocks aren't even loaded until the end
+    bars, ref = load_data(normal_tickers(sim), interval)       # held-out stocks aren't even loaded
     cuts = evolve.cut_times(ref, sim)
     train = evolve.training_data(bars, cuts, sim["universe"]["holdout"], rails["blocked"])
-    run_id = f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{a.interval}-seed{a.seed}"
+    fp, stamp = evolve.fingerprint(train), f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{interval}"
+    group = stamp if a.seeds > 1 else None
     gens = a.generations or (None if a.hours else 50)
-    state = evolve.new_state(run_id, sim, rails, cuts, evolve.fingerprint(train), a.interval, a.seed,
-                             a.population, gens, a.hours)
-    print(f"Run {run_id}: {a.population} bots, {len(train)} training stocks, {a.processes} processes, stops after "
-          + " or ".join(filter(None, [gens and f"{gens} generations", a.hours and f"{a.hours:g} hours"])) + ".\n"
-          f"Train {cuts['start'][:10]}..{cuts['val'][:10]}, validation ..{cuts['test'][:10]}. Test dates and "
-          f"held-out stocks stay unseen until the end. Ctrl+C stops (and reports).")
-    finish(run_dir_of(run_id), state, train, a.processes)
+    hours = a.hours / a.seeds if a.hours else None              # --hours is the total for all seeds
+    dirs = []
+    for seed in range(a.seed, a.seed + a.seeds):   # every checkpoint exists up front, so `resume` can finish a batch
+        state = evolve.new_state(f"{stamp}-seed{seed}", sim, rails, cuts, fp, interval, seed, a.population, gens,
+                                 hours, group)
+        dirs.append(run_dir_of(state["run_id"]))
+        os.makedirs(dirs[-1], exist_ok=True)
+        evolve.save_state(dirs[-1], state)
+    limits = " or ".join(filter(None, [gens and f"{gens} generations", hours and f"{hours:g} hours"]))
+    print(f"{a.seeds} run(s) of {a.population} bots on {a.bars} bars, {len(train)} training stocks, "
+          f"{a.processes} processes. Each run stops after {limits}, or early if validation stalls for "
+          f"{sim['evolution']['patience']} generations.\nTrain {cuts['start'][:10]}..{cuts['val'][:10]}, validation "
+          f"..{cuts['test'][:10]}. Test dates and held-out stocks stay hidden (see final-test). Ctrl+C stops.")
+    if run_all(dirs, train, a.processes, {}) and group:
+        print_seeds(group)
 
 
 def cmd_resume(a, sim):
-    run_dir = run_dir_of(a.run)
-    state = evolve.load_state(run_dir)
-    if a.generations:
-        state["max_generations"] = a.generations
-    if a.hours:
-        state["hours"] = a.hours
-    if evolve.done(state) and state["reported_gen"] == state["gen"]:
-        with open(os.path.join(run_dir, "report.txt"), encoding="utf-8") as fh:
-            print(fh.read())
-        print("This run already finished. To evolve it further, pass a bigger --generations or --hours "
-              "(totals for the run).")
-        return
+    state = evolve.load_state(run_dir_of(a.run))
+    dirs = group_dirs(state["group"]) if state["group"] else [run_dir_of(a.run)]
+    overrides = {k: v for k, v in (("max_generations", a.generations), ("hours", a.hours)) if v}
     s = state["sim"]
     bars, _ = load_data(normal_tickers(s), state["interval"])
     train = evolve.training_data(bars, state["cuts"], s["universe"]["holdout"], state["rails"]["blocked"])
     if evolve.fingerprint(train) != state["fingerprint"]:
         raise SystemExit("The cached data changed since this run started (a new download?), so its scores would no "
                          "longer match.\nStart a new run with: python -m supertrader evolve")
-    print(f"Resuming {state['run_id']} after generation {state['gen']}.")
-    finish(run_dir, state, train, a.processes)
-
-
-def finish(run_dir, state, train, processes):
-    """Evolve until the run stops, then score the champion on test and holdout (once) and report."""
-    state, why = evolve.evolve(state, run_dir, train, processes)
-    if not state["champion"]:
-        print("Stopped before the first generation finished: nothing to report yet.")
-        return
-    print(f"\nStopped because {why}. Scoring the champion on the test period and held-out stocks (once)...\n")
-    bars, _ = load_data(universe(state["sim"]), state["interval"])
-    text = evolution_report(state, bars)
-    evolve.save_report(run_dir, state, text)
-    print(text + f"\n\nSaved in {run_dir} (report.txt, generations.csv, hall_of_fame.json, checkpoint.json) "
-          f"and {tradelog.DB}.")
+    if run_all(dirs, train, a.processes, overrides) and state["group"]:
+        print_seeds(state["group"])
 
 
 def cmd_show_champion(a, sim):
     run_dir = run_dir_of(a.run)
     state = evolve.load_state(run_dir)
-    if state["reported_gen"] == state["gen"]:
-        with open(os.path.join(run_dir, "report.txt"), encoding="utf-8") as fh:
+    if state["summary_gen"] == state["gen"]:
+        with open(os.path.join(run_dir, "summary.txt"), encoding="utf-8") as fh:
             print(fh.read())
     else:
         print(champion_text(state))
+
+
+def cmd_final_test(a, sim):
+    """The only command that shows test and held-out scores. Every call is logged as a peek."""
+    run_dir = run_dir_of(a.run)
+    state = evolve.load_state(run_dir)
+    if not state["champion"]:
+        raise SystemExit("This run has no champion yet.")
+    total, this = tradelog.count_final_tests(state["run_id"])
+    bars, _ = load_data(universe(state["sim"]), state["interval"])
+    text, scores = final_test_report(state, bars, total + 1, this + 1)
+    tradelog.log_final_test(state, scores, text)
+    path = os.path.join(run_dir, f"final_test_{this + 1}.txt")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    print(f"{text}\n\nLogged as peek #{total + 1} in {tradelog.DB} (table evo_final_tests); saved in {path}.")
 
 
 def main(argv=None):
@@ -364,20 +463,24 @@ def main(argv=None):
     e = sub.add_parser("evolve", help="breed strategies with a genetic algorithm (Part 2)")
     e.add_argument("--population", type=int, default=200, help="bots per generation (default 200)")
     e.add_argument("--generations", type=int, help="stop after this many (default 50, or no limit with --hours)")
-    e.add_argument("--hours", type=float, help="stop after this many hours, e.g. 8 for overnight")
+    e.add_argument("--hours", type=float, help="stop after this many hours in total (split between --seeds runs)")
     e.add_argument("--seed", type=int, default=42, help="same seed + same data = same run (default 42)")
-    e.add_argument("--interval", default="1h", choices=["1h", "1d"])
+    e.add_argument("--seeds", type=int, default=1, help="run this many seeds (seed, seed+1, ...) and compare champions")
+    e.add_argument("--bars", default="hourly", choices=sorted(BARS), help="hourly (~2.9 years) or daily (decades)")
     e.add_argument("--processes", type=int, default=procs, help=f"default: all CPU threads but 2 ({procs})")
 
-    r = sub.add_parser("resume", help="continue an evolution run (after a crash or Ctrl+C, or to evolve longer)")
+    r = sub.add_parser("resume", help="continue an evolution run or a whole --seeds batch (after a crash or Ctrl+C)")
     r.add_argument("run", nargs="?", help="run id or folder (default: the newest in data/runs)")
-    r.add_argument("--generations", type=int, help="new TOTAL generation limit for the run")
-    r.add_argument("--hours", type=float, help="new TOTAL time limit for the run")
+    r.add_argument("--generations", type=int, help="new TOTAL generation limit for each run")
+    r.add_argument("--hours", type=float, help="new TOTAL time limit for each run")
     r.add_argument("--processes", type=int, default=procs)
 
-    s = sub.add_parser("show-champion", help="an evolution run's champion in plain English (or its final report)")
+    s = sub.add_parser("show-champion", help="a run's champion and its training/validation scores")
     s.add_argument("run", nargs="?", help="run id or folder (default: the newest in data/runs)")
+
+    f = sub.add_parser("final-test", help="score a run's champion on the test period and held-out stocks (logged)")
+    f.add_argument("run", nargs="?", help="run id or folder (default: the newest in data/runs)")
 
     a = p.parse_args(argv)
     {"download": cmd_download, "backtest": cmd_backtest, "bench": cmd_bench, "evolve": cmd_evolve,
-     "resume": cmd_resume, "show-champion": cmd_show_champion}[a.cmd](a, load_sim())
+     "resume": cmd_resume, "show-champion": cmd_show_champion, "final-test": cmd_final_test}[a.cmd](a, load_sim())

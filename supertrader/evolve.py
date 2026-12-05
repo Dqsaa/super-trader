@@ -6,14 +6,15 @@ What keeps evolution honest (tests/test_evolve.py checks each point):
   * Fitness uses only the train slice. The validation slice (the newest part of the training period)
     is only used to pick the champion: every generation the best bot of each species takes the
     validation "exam", and the champion is the best exam result of the whole run (not the last
-    generation, which may have started memorizing the training data).
-  * period_rows() is the only code that touches test and holdout data. The CLI calls it once, when a
-    run ends, for the final report.
+    generation, which may have started memorizing the training data). If the best exam score hasn't
+    improved for `patience` generations, the run stops early.
+  * period_rows() is the only code that can touch test and holdout data, and only the separate
+    `final-test` command asks it for them (every call is logged as a "peek").
 
 Every stock is split on the same dates (taken from SPY):
   |------------- train -------------|--- validation ---|-------- test --------|
   start                            val                test                    end
-  Held-out stocks: only their test part is used, in the final report.
+  Held-out stocks: only their test part is used, by final-test.
 """
 import csv
 import datetime
@@ -31,6 +32,9 @@ from .backtest import run_backtest
 from .rails import make_rails
 
 PERIODS = ("train", "validation", "test", "holdout")
+TRAIN_VAL = ("train", "validation")
+VERSION = 2              # bump when the meaning of a checkpoint changes (2: fitness = expectancy in R)
+CTRL_C = "you pressed Ctrl+C"
 
 
 def cut_times(ref, sim):
@@ -109,15 +113,18 @@ def _score(bots, window, field, pool, procs):
 
 
 # ---- run state: everything needed to resume, saved as JSON after every generation -----------------------
-def new_state(run_id, sim, rails, cuts, fp, interval, seed, population, generations, hours):
+def new_state(run_id, sim, rails, cuts, fp, interval, seed, population, generations, hours, group=None):
+    """A fresh run. group: shared by the runs of one `evolve --seeds N` batch (None for a single run)."""
     rng = np.random.default_rng(seed)
-    return {"run_id": run_id, "created": datetime.datetime.now().isoformat(timespec="seconds"),
+    return {"version": VERSION, "run_id": run_id, "group": group,
+            "created": datetime.datetime.now().isoformat(timespec="seconds"),
             "interval": interval, "seed": seed, "population_size": population,
             "max_generations": generations, "hours": hours, "cuts": cuts, "fingerprint": fp,
             # Frozen copies: a resumed run keeps the settings it started with, even if the config files change.
             "sim": sim, "rails": {**rails, "blocked": sorted(rails["blocked"])},
-            "gen": 0, "evals": 0, "val_evals": 0, "elapsed": 0.0, "reported_gen": None,
-            "population": ga.initial_population(population, sim["evolution"]["species"], rng),
+            "gen": 0, "evals": 0, "val_evals": 0, "elapsed": 0.0, "summary_gen": None,
+            "population": ga.initial_population(population, sim["evolution"]["species"], rng,
+                                                sim["evolution"].get("fixed_genes")),
             "rng": rng.bit_generator.state, "champion": None, "hall_of_fame": []}
 
 
@@ -131,18 +138,29 @@ def save_state(run_dir, state):
 
 def load_state(run_dir):
     with open(os.path.join(run_dir, "checkpoint.json"), encoding="utf-8") as fh:
-        return json.load(fh)
+        state = json.load(fh)
+    if state.get("version") != VERSION:
+        raise SystemExit(f"{run_dir} was made by an older version of the code (a different fitness), so it "
+                         f"can't be resumed or tested. Start a new run.")
+    return state
 
 
-def done(state):
-    """True once the run reached its generation limit or its time limit."""
-    return ((state["max_generations"] is not None and state["gen"] >= state["max_generations"])
-            or (state["hours"] is not None and state["elapsed"] >= state["hours"] * 3600))
+def stop_reason(state):
+    """Why the run should stop now, or None to keep going."""
+    patience, champ = state["sim"]["evolution"].get("patience"), state["champion"]
+    if state["max_generations"] is not None and state["gen"] >= state["max_generations"]:
+        return f"it reached {state['max_generations']} generations"
+    if state["hours"] is not None and state["elapsed"] >= state["hours"] * 3600:
+        return f"it used its {state['hours']:g} hours"
+    if patience and champ and state["gen"] - champ["gen"] >= patience:
+        return f"the best validation score hadn't improved for {patience} generations (early stop)"
+    return None
 
 
 def evolve(state, run_dir, train, processes=1, db=tradelog.DB):
-    """Run generations until the run's limit or Ctrl+C. After each generation: a log row (CSV + SQLite),
-    then the checkpoint. Returns (state, why it stopped). Resuming = calling this again with a loaded state."""
+    """Run generations until the run's limit, an early stop, or Ctrl+C. After each generation: a log row
+    (CSV + SQLite), then the checkpoint. Returns (state, why it stopped). Resuming = calling this again with
+    a loaded state."""
     os.makedirs(run_dir, exist_ok=True)
     sim, evo = state["sim"], state["sim"]["evolution"]
     species, rails = evo["species"], make_rails(state["rails"])
@@ -156,7 +174,7 @@ def evolve(state, run_dir, train, processes=1, db=tradelog.DB):
     if pool is None:
         _init(train, sim, rails)
     try:
-        while not done(state):
+        while not stop_reason(state):
             t0 = time.perf_counter()
             pop = state["population"]
             todo = [b for b in pop if "fitness" not in b]           # elites keep the score they already have
@@ -188,10 +206,10 @@ def evolve(state, run_dir, train, processes=1, db=tradelog.DB):
             row["elapsed_s"] = round(state["elapsed"], 1)
             _log(run_dir, db, state, row, species)      # log first: a crash before the checkpoint gets trimmed on resume
             save_state(run_dir, state)
-            print(_progress(row, champ, time.perf_counter() - t0, species), flush=True)
-        return state, "it reached its limit"
+            print(_progress(row, champ, time.perf_counter() - t0, species, evo.get("patience")), flush=True)
+        return state, stop_reason(state)
     except KeyboardInterrupt:
-        return load_state(run_dir), "you pressed Ctrl+C"     # the checkpoint on disk is always a whole generation
+        return load_state(run_dir), CTRL_C      # the checkpoint on disk is always a whole generation
     finally:
         if pool:
             pool.terminate()
@@ -224,39 +242,40 @@ def _trim_csv(run_dir, gen):
             w.writerows(r for r in rows if int(r["gen"]) <= gen)
 
 
-def _progress(row, champ, secs, species):
+def _progress(row, champ, secs, species, patience):
     counts = " ".join(f"{s} {row[s + '_count']}" for s in species)
     stall = row["gen"] - champ["gen"]
-    warn = (f"  <- val flat {stall} gens while train rose: memorizing?"
+    warn = (f"  <- val flat {stall}{f'/{patience}' if patience else ''} gens while train rose: memorizing?"
             if stall >= 10 and row["best_fitness"] > champ["fitness"] else "")
-    return (f"gen {row['gen']:4d} | train best {row['best_fitness']:+.2%} median {row['median_fitness']:+.2%} | "
-            f"val {row['best_val']:+.2%} (champion {champ['val']:+.2%} from gen {champ['gen']}) | {counts} | "
+    return (f"gen {row['gen']:4d} | train best {row['best_fitness']:+.3f}R median {row['median_fitness']:+.3f}R | "
+            f"val {row['best_val']:+.3f}R (champion {champ['val']:+.3f}R from gen {champ['gen']}) | {counts} | "
             f"diversity {row['diversity']:.2f} | {secs:.1f}s{warn}")
 
 
 # ---- the end of a run ------------------------------------------------------------------------------------
-def period_rows(state, bars, strategy, params):
-    """Backtest one bot on all four periods: {period: [metrics per stock]}. Uses test and holdout data,
-    so only the final report may call it, once per run end."""
+def period_rows(state, bars, strategy, params, periods=PERIODS):
+    """Backtest one bot on the given periods: {period: [metrics per stock, with avg_position added]}.
+    Only the final-test command asks for test and holdout; run summaries pass training data and TRAIN_VAL."""
     sim, rails = state["sim"], make_rails(state["rails"])
     holdout = set(sim["universe"]["holdout"])
-    out = {p: [] for p in PERIODS}
+    out = {p: [] for p in periods}
     for sym, b in bars.items():
         s, v, t, e = windows(b["time"], state["cuts"])
         if sym in rails["blocked"] or (sym not in holdout and v - s < 2):
             continue
         parts = [("holdout", t, e)] if sym in holdout else [("train", s, v), ("validation", v, t), ("test", t, e)]
         for p, a, z in parts:
-            if z - a >= 2:
+            if p in periods and z - a >= 2:
                 m, trades = run_backtest(b, strategy, params, sim, rails, a, z)
                 m["avg_position"] = float(np.mean([t["qty"] * t["entry_price"] for t in trades])) if trades else 0.0
                 out[p].append(m)
     return out
 
 
-def save_report(run_dir, state, text, db=tradelog.DB):
-    state["reported_gen"] = state["gen"]
+def save_summary(run_dir, state, text, db=tradelog.DB):
+    """The end-of-run summary (training + validation only) -> summary.txt and SQLite."""
+    state["summary_gen"] = state["gen"]
     save_state(run_dir, state)
-    with open(os.path.join(run_dir, "report.txt"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(run_dir, "summary.txt"), "w", encoding="utf-8") as fh:
         fh.write(text + "\n")
     tradelog.save_evo_run(state, text, db)

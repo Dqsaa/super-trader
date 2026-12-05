@@ -58,19 +58,22 @@ CREATE TABLE IF NOT EXISTS evo_species (
 CREATE TABLE IF NOT EXISTS evo_hall_of_fame (
     run_id TEXT, rank INTEGER, strategy TEXT, params TEXT, fitness REAL, val REAL, generation INTEGER,
     PRIMARY KEY (run_id, rank));
+CREATE TABLE IF NOT EXISTS evo_final_tests (
+    id INTEGER PRIMARY KEY, time TEXT, run_id TEXT, strategy TEXT, params TEXT,
+    test_fitness REAL, holdout_fitness REAL, test_after_tax REAL, holdout_after_tax REAL, report TEXT);
 """
 GEN_COLS = ["gen", "elapsed_s", "evals", "best_fitness", "median_fitness", "best_val", "champion_val",
             "champion_gen", "diversity", "best_strategy", "best_params"]
 
 
 def _evo(db, fn):
-    """Run fn(connection) in one transaction on the evolution tables."""
+    """Run fn(connection) in one transaction on the evolution tables; returns what fn returns."""
     os.makedirs(os.path.dirname(db) or ".", exist_ok=True)
     con = sqlite3.connect(db)
     try:
         with con:
             con.executescript(EVO_SCHEMA)
-            fn(con)
+            return fn(con)
     finally:
         con.close()
 
@@ -102,3 +105,20 @@ def trim_generations(run_id, gen, db=DB):
         for table in ("evo_generations", "evo_species"):
             con.execute(f"DELETE FROM {table} WHERE run_id = ? AND gen > ?", (run_id, gen))
     _evo(db, fn)
+
+
+def count_final_tests(run_id, db=DB):
+    """(peeks at test/holdout so far in total, peeks at this run)."""
+    return _evo(db, lambda con: con.execute(
+        "SELECT COUNT(*), COALESCE(SUM(run_id = ?), 0) FROM evo_final_tests", (run_id,)).fetchone())
+
+
+def log_final_test(state, scores, report, db=DB):
+    """Record one peek: when, which champion, and its test/holdout scores."""
+    ch = state["champion"]
+    _evo(db, lambda con: con.execute(
+        "INSERT INTO evo_final_tests (time, run_id, strategy, params, test_fitness, holdout_fitness, test_after_tax,"
+        " holdout_after_tax, report) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (datetime.datetime.now().isoformat(timespec="seconds"), state["run_id"], ch["strategy"],
+         json.dumps(ch["params"]), scores["test_fitness"], scores["holdout_fitness"], scores["test_after_tax"],
+         scores["holdout_after_tax"], report)))

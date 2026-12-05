@@ -1,0 +1,24 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local data: downloaded market data cache and the SQLite trade log
+data/
+*.sqlite
+*.sqlite3
+*.db
+
+# Secrets and personal settings (config.json holds your email)
+.env
+.env.*
+trader/config.json
+trader/state/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

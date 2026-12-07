@@ -1,5 +1,5 @@
 """Command line:  python -m supertrader download | backtest | bench | evolve | resume | show-champion | sensitivity |
-compare | final-test (add -h to any for help)."""
+compare | final-test | pf-download | pf-research | pf-final-test (add -h to any for help)."""
 import argparse
 import datetime
 import json
@@ -10,7 +10,7 @@ from collections import Counter
 
 import numpy as np
 
-from . import agree, data, evolve, ga, tradelog
+from . import agree, data, evolve, ga, pfdata, pfresearch, tradelog
 from .backtest import evaluate, exposure, run_backtest, split_points, summarize
 from .rails import load_rails
 from .strategies import STRATEGIES, check_params, describe, random_params
@@ -672,6 +672,74 @@ def cmd_final_test(a, sim):
     print(f"{text}\n\nLogged as peek #{total + 1} in {tradelog.DB} (table evo_final_tests); saved in {path}.")
 
 
+# ---- portfolio research phase -------------------------------------------------------------------------------
+def pf_settings(pfc, name, text):
+    """A strategy's textbook settings, with --settings overrides ('k=20'). Refuses k below min_holdings (rule 2)."""
+    if name not in pfc["strategies"]:
+        raise SystemExit(f"unknown strategy {name!r}; choose from {', '.join(pfc['strategies'])}")
+    base = pfc["strategies"][name]["textbook"]
+    extra = parse_params(text)
+    if set(extra) - set(base):
+        raise SystemExit(f"unknown settings {sorted(set(extra) - set(base))}; {name} has {', '.join(base)}")
+    out = {k: type(v)(extra.get(k, v)) for k, v in base.items()}
+    if out["k"] < pfc["min_holdings"]:
+        raise SystemExit(f"k must be at least {pfc['min_holdings']} (your minimum number of holdings)")
+    return out
+
+
+def cmd_pf_download(a, sim):
+    """Past S&P 500 members, daily bars for every one Yahoo still has, and SEC earnings dates."""
+    print("Downloading the list of past S&P 500 members (github.com/fja05680/sp500, MIT)...")
+    pfdata.download_membership()
+    tickers = list(pfdata.spans())
+    print(f"{len(tickers)} tickers were S&P 500 members at some point since 1996. Daily bars (cached; ~20 min the "
+          f"first time)...")
+    ok, failed = pfdata.download_bars(tickers, refresh=a.refresh)
+    print(f"{len(ok)} with data, {len(failed)} without (list: {os.path.join(pfdata.PF, 'missing.csv')}).")
+    pfdata.build_panel()
+    if not a.no_earnings:
+        print("Earnings dates from SEC EDGAR (8-K item 2.02, from Aug 2004)...")
+        df = pfdata.download_earnings(tickers, pfdata.user_agent())
+        print(f"{len(df)} earnings releases for {df['ticker'].nunique()} companies.")
+    print("\n" + WARNING)
+
+
+def cmd_pf_research(a, sim):
+    """Walk-forward on research years only. Prints and saves the report."""
+    pfc, rails = sim["portfolio"], load_rails(sim["rails_pct_of_budget"])
+    for name in pfc["strategies"]:
+        if any(v["k"] < pfc["min_holdings"] for v in pfresearch.variants(pfc, name)):
+            raise SystemExit(f"a {name} setting has k below min_holdings ({pfc['min_holdings']})")
+    P, R, held = pfresearch.load(pfc, sim)
+    del P                                                  # research never keeps the full panel
+    print(f"Research view: {len(R['dates'])} days ({R['dates'][0]}..{R['dates'][-1]}), {len(R['tickers']) - 1} "
+          f"tickers ({len(held)} held out), {len(R['events'])} earnings releases. Running...")
+    out = pfresearch.research(R, sim, rails, pfc)
+    cov = pfdata.load_panel()["coverage"]
+    text, _ = pfresearch.research_text(out, R, cov, sim, rails, pfc, tradelog.count_trials(), len(held))
+    os.makedirs(RUNS, exist_ok=True)
+    path = os.path.join(RUNS, f"portfolio-research-{datetime.datetime.now():%Y%m%d-%H%M%S}.txt")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    print(f"{text}\n\nSaved in {path}.")
+
+
+def cmd_pf_final_test(a, sim):
+    """The ONLY way to see a portfolio strategy's test-period and held-out results. Logged as a peek."""
+    pfc, rails = sim["portfolio"], load_rails(sim["rails_pct_of_budget"])
+    settings = pf_settings(pfc, a.strategy, a.settings)
+    peek_id = f"portfolio-{a.strategy}-{pfresearch.label(settings).replace(', ', '-')}"
+    total, this = tradelog.count_final_tests(peek_id, tradelog.DB)
+    P, _, held = pfresearch.load(pfc, sim)
+    text, scores = pfresearch.final_test_text(P, held, a.strategy, settings, sim, rails, pfc, total + 1, this + 1)
+    tradelog.log_final_test(peek_id, {"strategy": a.strategy, "params": settings}, None, scores, text, tradelog.DB)
+    os.makedirs(RUNS, exist_ok=True)
+    path = os.path.join(RUNS, f"{peek_id}-final_test_{this + 1}.txt")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    print(f"{text}\n\nLogged as peek #{total + 1} in {tradelog.DB} (table evo_final_tests); saved in {path}.")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="python -m supertrader", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -726,7 +794,16 @@ def main(argv=None):
     f.add_argument("--consensus", metavar="LETTER",
                    help="test the batch's consensus bot of this cluster instead (saved by compare / a --seeds batch)")
 
+    pd_ = sub.add_parser("pf-download", help="portfolio phase: past S&P 500 members, their daily bars, SEC earnings dates")
+    pd_.add_argument("--refresh", action="store_true", help="re-download tickers already cached")
+    pd_.add_argument("--no-earnings", action="store_true", help="skip SEC EDGAR (the drift strategy then has no events)")
+    sub.add_parser("pf-research", help="portfolio phase: walk-forward report on research years (no test data)")
+    pf_ = sub.add_parser("pf-final-test", help="portfolio phase: test period + held-out stocks for one strategy (logged)")
+    pf_.add_argument("strategy", choices=["momentum", "reversal", "drift"])
+    pf_.add_argument("--settings", default="", help="override textbook settings, e.g. k=20 (default: textbook)")
+
     a = p.parse_args(argv)
     {"download": cmd_download, "backtest": cmd_backtest, "bench": cmd_bench, "evolve": cmd_evolve,
      "resume": cmd_resume, "show-champion": cmd_show_champion, "sensitivity": cmd_sensitivity, "compare": cmd_compare,
-     "final-test": cmd_final_test}[a.cmd](a, load_sim())
+     "final-test": cmd_final_test, "pf-download": cmd_pf_download, "pf-research": cmd_pf_research,
+     "pf-final-test": cmd_pf_final_test}[a.cmd](a, load_sim())

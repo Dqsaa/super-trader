@@ -72,5 +72,24 @@
                                        "TGT", "ENPH", "F", "CVS"],
     "holdout": ["DIA", "XLV", "MSFT", "HD", "CAT", "NFLX", "NKE", "ENPH"]
   },
-  "train_frac": 0.7
+  "train_frac": 0.7,
+  "portfolio": {
+    "_how": "Portfolio research phase (supertrader/portfolio.py, pfresearch.py). Daily bars, past S&P 500 members. Risk rules approved 2026-12-06: max_stock_pct per stock at each rebalance, k >= min_holdings (1/k each, empty slots stay cash), the cash buffer and min/max order from trader/config.json, long only and settled cash only, no stop-loss or daily loss limit, no daily order or PDT limits on rebalance days.",
+    "_test_start": "Frozen: the same hidden test start as Part 2's daily runs (evolve.cut_times on 2026-12-04's SPY data). Frozen so new downloads never move it.",
+    "test_start": "2016-10-04",
+    "holdout_share": 0.2,
+    "max_stock_pct": 20,
+    "min_holdings": 5,
+    "benchmark_scale": 100,
+    "decide_years": 5,
+    "last_research_year": 2015,
+    "strategies": {
+      "momentum": {"first_test_year": 2002, "textbook": {"lookback_months": 12, "skip_months": 1, "k": 10},
+                   "nearby": [{"lookback_months": 6}, {"lookback_months": 9}, {"k": 5}, {"k": 20}]},
+      "reversal": {"first_test_year": 2002, "textbook": {"lookback_weeks": 1, "k": 10},
+                   "nearby": [{"k": 5}, {"k": 20}, {"lookback_weeks": 2}]},
+      "drift": {"first_test_year": 2010, "textbook": {"hold_days": 60, "k": 10, "top_frac": 0.1},
+                "nearby": [{"hold_days": 20}, {"hold_days": 40}, {"k": 5}, {"k": 20}]}
+    }
+  }
 }

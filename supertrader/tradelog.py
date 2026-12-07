@@ -127,3 +127,29 @@ def log_final_test(run_id, bot, version, scores, report, db=DB):
         (datetime.datetime.now().isoformat(timespec="seconds"), run_id, bot["strategy"],
          json.dumps(bot["params"]), scores["test_fitness"], scores["holdout_fitness"], scores["test_after_tax"],
          scores["holdout_after_tax"], report, version)))
+
+
+# ---- portfolio research: the multiple-testing count ----------------------------------------------------------
+def _pf(db, fn):
+    os.makedirs(os.path.dirname(db) or ".", exist_ok=True)
+    con = sqlite3.connect(db)
+    try:
+        with con:
+            con.execute("CREATE TABLE IF NOT EXISTS pf_trials (strategy TEXT, settings TEXT, first_run TEXT, runs INTEGER,"
+                        " PRIMARY KEY (strategy, settings))")
+            return fn(con)
+    finally:
+        con.close()
+
+
+def record_trial(strategy, settings, db=None):
+    """Count one strategy/setting combination run on research data (every combination ever tried stays counted)."""
+    now = datetime.datetime.now().isoformat(timespec="seconds")
+    _pf(db or DB, lambda con: con.execute(
+        "INSERT INTO pf_trials VALUES (?, ?, ?, 1) ON CONFLICT (strategy, settings) DO UPDATE SET runs = runs + 1",
+        (strategy, settings, now)))
+
+
+def count_trials(db=None):
+    """How many different strategy/setting combinations have been tried on research data."""
+    return _pf(db or DB, lambda con: con.execute("SELECT COUNT(*) FROM pf_trials").fetchone()[0])

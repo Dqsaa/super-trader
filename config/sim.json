@@ -119,6 +119,7 @@
     ],
     "_honest_costs_later": "2002-2015 reuse portfolio.robustness.honest_costs (S&P 500 stock levels; pessimistic for SPY, whose post-decimal spread was ~1 cent on ~$100).",
     "tbill_series": "DTB3",
+    "final_test": {"_how": "PRE-REGISTERED 2026-12-07 before trend-final-test code or any test number existed (docs/trend-filter-preregistration.md, 'Final test'). 10-month rule only, from portfolio.test_start to the last cached day.", "cost_pct": 0.03, "bear": ["2021-12-31", "2022-12-30"], "covid": ["2020-02-19", "2020-03-23"], "covid_rebound_end": "2020-12-31"},
     "_tbill": "FRED 3-month T-bill, secondary market, daily, % per year. Cash-interest assumption check only (cash at 0% is the main case). Each day uses the previous trading day's rate."
   }
 }

@@ -123,3 +123,48 @@ For each period, the report shows:
 
 ## Not in this experiment
 Changing the rule after seeing results, other assets, leverage, final-test.
+
+# Final test: pre-registration
+
+Written and committed on 2026-12-07, after the research result (PASS, commit c091840) and BEFORE any
+`trend-final-test` code existed or any test-period number was seen. Numbers in `config/sim.json` under
+`"trend" -> "final_test"`. The test runs once and is logged as a peek (SQLite `evo_final_tests`).
+
+## What is tested
+- The 10-month textbook rule only, exactly as in section 1. 8 and 12 months are not run.
+- Test period: from the frozen test start 2016-10-04 to the last day in the cache (2026-12-04 when written).
+- **Account:**
+  - one $1,000 account, compounding;
+  - first fills at the 2016-10-04 open, everything sold at the last close.
+- **Starting position:** 2016-10-04 is not a month end, so the account starts in the position given by the last
+  month-end signal before it (the 2016-09-30 close). That signal's average uses month-end closes from before the
+  test start, which were known at the time.
+- **Account rules:** the same as in research: 90% invested when in, T+1, $5 minimum and $4,000 maximum order, fees,
+  tax at each sale with a gain after losses carried forward.
+- **Honest cost:** 0.03% per side for all test years. This continues the 2010-15 level; it is pessimistic for SPY.
+
+## Pass criteria (main assumptions: honest cost, cash 0%, 25% tax, vs SPY buy & hold with the same)
+Definitions are as in research section 3: max DD and Sharpe from the before-tax daily account value; return =
+annualized after-tax return.
+1. **Max drawdown at least 30% smaller.** Test: filter max DD <= 0.70 x buy & hold max DD.
+2. **Return / max drawdown better.**
+3. **Sharpe no more than 0.05 lower.**
+4. **Helps in the 2022 bear market.**
+   - The span runs from the 2021-12-31 close to the 2022-12-30 close.
+   - Test: the filter's return over it (before tax) is higher than buy & hold's, i.e. a smaller loss.
+
+PASS = all four. Each criterion is reported PASS or FAIL.
+
+## Reported, not criteria
+- **March 2020 COVID crash:** the 2020-02-19 close (the S&P 500's pre-COVID record) to the 2020-03-23 close (its
+  low), and from 2020-02-19 to the end of 2020 (the rebound). Return and max DD for both, plus whether the filter was
+  in or out on 2020-02-19. A monthly rule is expected to do badly here.
+- Switches and whipsaws (definitions in section 5).
+- **Variants:**
+  - the same four criteria with cash earning the T-bill rate;
+  - a no-tax version (as if in a tax-advantaged account: tax 0 for both, so criterion 2 uses before-tax returns).
+- Final value in $ and %, before and after tax.
+
+## Not allowed
+Changing the rule, the period, the costs or these criteria after seeing the test result. Running it again to "check"
+is a second peek and is logged as one.

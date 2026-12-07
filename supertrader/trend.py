@@ -234,7 +234,7 @@ def run(S, sim, rails, rate=None, record=tradelog.record_trial):
     if years[-1] != tc["last_year"] or a < 1:
         raise ValueError(f"SPY data must cover {tc['first_year'] - 1}..{tc['last_year']}")
     slips = {"honest": honest_slip(d, sim), "harsh": C.slippage_pct(S["adv"], True, sim["slippage"])}
-    if np.isnan(slips["honest"][a - 1:]).any():
+    if np.isnan(slips["honest"][a:]).any():                     # fills happen from day a on
         raise ValueError("an honest cost level is missing for some research year")
     rates = {"0%": None, "T-bill": rate} if rate is not None else {"0%": None}
     months = [tc["textbook_months"]] + tc["sensitivity_months"]
@@ -270,7 +270,8 @@ def report(out, a, b, S, sim, n_trials, n_robust):
     L = [f"SPY TREND FILTER on the research period {d[a]}..{d[b - 1]} ({years:.1f} years), one $1,000 account "
          "compounding the whole time.",
          "Pre-registered: docs/trend-filter-preregistration.md (committed before any code or result). Hidden test "
-         f"period (from {sim['portfolio']['test_start']}) never loaded.",
+         f"period (from {sim['portfolio']['test_start']}) never used: SPY's rows after {tc['last_year']} are dropped right "
+         "after reading.",
          "Rule: at each month-end close, SPY above its N-month average (of month-end closes) -> hold SPY (90% of the "
          "account), else cash. Fills at the next open.", ""]
 
@@ -303,15 +304,16 @@ def report(out, a, b, S, sim, n_trials, n_robust):
         cells = "".join(f"{spans[m][name]['ret']:>+12.1%} DD {spans[m][name]['max_dd']:>6.1%}  " for m in months + ["bh"])
         f, h = spans[m0][name]["ret"], spans["bh"][name]["ret"]
         if "crash" in name:
-            note = f"avoided {1 - f / h:.0%} of the loss" if h < 0 else "buy & hold didn't lose here"
+            note = ("buy & hold didn't lose here" if h >= 0 else f"avoided ALL of the loss and gained {f:+.0%}" if f >= 0
+                    else f"avoided {1 - f / h:.0%} of the loss")
         else:
             note = f"missed {(h - f) * 100:.0f} points of the gain" if h > f else f"beat it by {(f - h) * 100:.0f} points"
         L.append(f"   {name:<15} {cells} {note}")
     L += ["", "3) WHIPSAWS (an exit followed by a re-entry at a higher price: a false alarm that cost money)"]
     for m in months:
         r = out[(m, "honest", "0%", False)]
-        exits = sum(1 for f in r["fills"] if f[1] < 0) - 1                 # minus the window-end sale
-        L.append(f"   {m}-month: {r['whipsaws']} of {max(exits, 0)} exits were whipsaws; {r['switches']} switches in "
+        exits = r["switches"] // 2                                          # switches alternate: entry, exit, ...
+        L.append(f"   {m}-month: {r['whipsaws']} of {exits} exits were whipsaws; {r['switches']} switches in "
                  f"{years:.0f} years")
     L += ["", f"4) PRE-REGISTERED CRITERIA ({m0}-month rule, main assumptions, vs SPY buy & hold with the same costs "
               "and taxes)"]

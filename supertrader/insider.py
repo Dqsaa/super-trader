@@ -322,8 +322,24 @@ def criteria(s, e, s_b, e_b, s2, e2, dates, a, b, bar, ic):
     return rows, edge
 
 
-def stress(out, key, R, sp, hidden, ic, sim):
-    """Survivorship stress (pre-registered formulas). Returns [(d, strategy final, EW final)] after tax, honest cost."""
+def dedupe_missing(miss, dates, hold):
+    """Count missing filings the way real signals are counted: one per company per decision day, and none while that
+    company's (phantom) slot would still be held. Added AFTER the first run: the literal formula counted every filing,
+    so a dead company whose insiders filed ten times took ten slots at once (a held stock is never bought again).
+    The corrected stress also compounds the phantom losses (the literal formula adds them up as shares of the FINAL
+    value, which can push the account below zero)."""
+    keep, last = [], {}
+    days = decision_days(miss["date"], dates)
+    for i, t, dd in sorted(zip(miss.index, miss["ticker"], days), key=lambda x: x[2]):
+        if t not in last or dd - last[t] >= hold:
+            keep.append(i)
+            last[t] = dd
+    return miss.loc[sorted(keep)]
+
+
+def stress(out, key, R, sp, hidden, ic, sim, dedupe=False):
+    """Survivorship stress (pre-registered formulas; dedupe=True counts missing signals like real ones, see
+    dedupe_missing). Returns [(d, strategy final, EW final)] after tax, honest cost."""
     a, b, d = out["a"], out["b"], R["dates"]
     s, e = out["runs"][(key, 1, True)], out["runs"][("ew", 1, True)]
     st = out["strat"][key]
@@ -331,22 +347,29 @@ def stress(out, key, R, sp, hidden, ic, sim):
     ye = year_returns(e["curve"], d, a, b)
     miss = out["missing"][key]
     miss = miss[(miss["year"] >= ic["first_year"]) & (miss["year"] <= ic["last_year"])]
-    k = out["variants"][0]["k"] if key == label(out["variants"][0]) else next(
-        v["k"] for v in out["variants"] if label(v) == key)
+    v = next(v for v in out["variants"] if label(v) == key)
+    k = v["k"]
+    if dedupe:
+        miss = dedupe_missing(miss, d, v["hold_days"])
     rows = []
     for dr in ic["delisting_returns"]:
         sf, ef = s["curve"][-1], e["curve"][-1]
         ds = de = 0.0
+        gs = ge = 1.0                                          # corrected: each phantom loss compounds
         for y, g in miss.groupby("year"):
             q = st.taken.get(y, 0) / st.eligible[y] if st.eligible.get(y) else 0.0
             r = [x for yy, x in pos if yy == y]
-            ds += len(g) * q * 0.9 / k * sf * (dr - (np.mean(r) if r else 0.0))
+            hit_s = q * 0.9 / k * (dr - (np.mean(r) if r else 0.0))
             first = d[int(np.searchsorted(np.array([int(x[:4]) for x in d]), y))]
             n_all = sum(1 for t, ss in sp.items() if t not in hidden and any(a_ <= first and (e_ is None or first <= e_)
                                                                                for a_, e_ in ss))
             members = {t for t in g["ticker"] if any(a_ <= first and (e_ is None or first <= e_) for a_, e_ in sp.get(t, []))}
-            de += len(members) * 0.9 / max(n_all, 1) * ef * (dr - ye.get(y, 0.0))
-        rows.append((dr, sf + ds, ef + de))
+            hit_e = 0.9 / max(n_all, 1) * (dr - ye.get(y, 0.0))
+            ds += len(g) * hit_s * sf
+            de += len(members) * hit_e * ef
+            gs *= (1 + hit_s) ** len(g)
+            ge *= (1 + hit_e) ** len(members)
+        rows.append((dr, sf * gs, ef * ge) if dedupe else (dr, sf + ds, ef + de))
     return rows
 
 
@@ -445,12 +468,18 @@ def report(out, R, sp, hidden, sim, n_trials, n_robust):
 
     L += ["", "6) SURVIVORSHIP STRESS (signals on members without prices, mostly dead companies; pre-registered formulas;"
               " after tax, honest costs)",
-          f"  {'scenario':<26} {'strategy':>9} {'equal wt':>9} {'edge':>8}"]
+          f"  {'scenario':<36} {'strategy':>9} {'equal wt':>9} {'edge':>8}"]
     s_f, e_f = run[(tb, 1, True)]["curve"][-1], run[("ew", 1, True)]["curve"][-1]
-    L.append(f"  {'as measured':<26} ${s_f:>8,.0f} ${e_f:>8,.0f} {'-' if s_f < e_f else '+'}${abs(s_f - e_f):>6,.0f}")
-    for dr, sf, ef in stress(out, tb, R, sp, hidden, ic, sim):
-        L.append(f"  {'missing ones at ' + format(dr, '+.0%'):<26} ${sf:>8,.0f} ${ef:>8,.0f} "
-                 f"{'-' if sf < ef else '+'}${abs(sf - ef):>6,.0f}")
+    L.append(f"  {'as measured':<36} ${s_f:>8,.0f} ${e_f:>8,.0f} {'-' if s_f < e_f else '+'}${abs(s_f - e_f):>6,.0f}")
+    for dedupe, name in ((False, "literal (pre-registered)"), (True, "corrected (after 1st run)")):
+        for dr, sf, ef in stress(out, tb, R, sp, hidden, ic, sim, dedupe):
+            L.append(f"  {name + ', ' + format(dr, '+.0%'):<36} ${sf:>8,.0f} ${ef:>8,.0f} "
+                     f"{'-' if sf < ef else '+'}${abs(sf - ef):>6,.0f}")
+    L += ["  The literal formula has two flaws found after the first run: it counts every missing FILING (a dead company",
+          "  with 10 insider filings takes 10 slots at once) and it ADDS the phantom losses as shares of the final value,",
+          "  so the account can go below zero (impossible). The corrected line counts missing signals like real ones (one",
+          "  per company per day, not again while held) and compounds the losses. Both fixes came after seeing the",
+          "  literal result; the verdict above doesn't depend on either line."]
     L += ["", "7) LUCK",
           f"  Strategy trials on research data so far: {n_trials} (portfolio 14 + trend 3 + insider 4); robustness "
           f"re-scorings {n_robust} (not counted). Luck bar over {len(years)} years: {bar:.2f}.", "",

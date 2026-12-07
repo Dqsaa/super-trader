@@ -138,3 +138,12 @@ def test_run_records_four_strategy_trials():
     assert sorted(x for x, k in calls if k == "strategy") == sorted(insider.label(v) for v in out["variants"])
     assert len([1 for _, k in calls if k == "robustness"]) == 4 + 2
     assert any(f_[2] > 0 for f_ in out["runs"][(insider.label(out["variants"][0]), 1, True)]["fills"])
+
+
+def test_missing_signals_are_counted_like_real_ones_for_the_stress_test():
+    dates = np.array(pd.bdate_range("2008-01-01", periods=300).strftime("%Y-%m-%d"))
+    miss = pd.DataFrame({"ticker": ["DEAD", "DEAD", "DEAD", "GONE", "DEAD"],
+                         "date": [dates[10], dates[10], dates[50], dates[50], dates[200]],
+                         "year": 2008, "usd": 2e4})
+    kept = insider.dedupe_missing(miss, dates, 126)
+    assert list(kept.index) == [0, 3, 4]     # same day once; day 50 still "held"; another company; day 200 after the hold

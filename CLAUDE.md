@@ -11,6 +11,8 @@ Read this file first on any new machine: it is the project's memory.
 - **Trend filter** (2026-12-06/07, done): SPY above its 10-month average = hold SPY, else cash; aimed at smaller crashes.
   Pre-registered in `docs/trend-filter-preregistration.md` before any code or result. Passed research (1994-2015),
   FAILED the logged final test (2016-10 to 2026-12, 0 of 4 criteria). See "Trend filter" below.
+- **Insider buying** (2026-12-07, done): officer/director open-market purchases (SEC Form 4 bulk data) on past S&P 500
+  members, pre-registered in `docs/insider-preregistration.md`. FAILED all 5 research criteria. See "Insider buying" below.
 - **Part 3** (later): neuroevolution (NEAT) so bots can find new patterns.
 - **Later**: P&L dashboard; the champion paper-trades live 24/7 on a Raspberry Pi 5 (64-bit Linux, ARM, over SSH).
   Heavy evolution runs on the PC (Ryzen 7 5800X, 16 threads, 32 GB RAM, Windows 11).
@@ -52,18 +54,20 @@ Read this file first on any new machine: it is the project's memory.
 | `supertrader/agree.py` | do seeds agree? pure functions: gene nudges + sensitivity, which genes matter, clusters, outliers, consensus bot, verdict |
 | `supertrader/cli.py` | `download`, `backtest`, `bench`, `evolve`, `resume`, `show-champion`, `sensitivity`, `compare`, `final-test` (`--consensus X`); backtest report (train only unless `--peek`), run summary (train/val), final-test report, seeds comparison (clusters, outliers, consensus bots, validation $ vs B&H); exposure table in every report |
 | `supertrader/pfdata.py` | portfolio phase data: past S&P 500 members (github.com/fja05680/sp500, MIT), daily bars for each into `data/cache/pf/1d/`, `panel.npz` (all stocks on SPY's calendar), membership matrix with the ticker-reuse rule, held-out rule, SEC EDGAR earnings 8-K dates (`earnings.csv`) |
-| `supertrader/portfolio.py` | portfolio engine (`backtest`: decide at a close, sells then settled-cash buys at the next open, T+1, costs, fractional, 20% cap, $5 min order, window end sells all), strategies `Momentum`, `Reversal`, `Drift`, benchmark `BuyHold`, `view` (research copy without test days / held-out stocks) |
+| `supertrader/portfolio.py` | portfolio engine (`backtest`: decide at a close, sells then settled-cash buys at the next open, T+1, costs, fractional, 20% cap, $5 min order, window end sells all; optional `tax_on_sale` (average cost, losses carried forward) and `slip_days` (cost per day), returns curve/costs_day/taxes_day), strategies `Momentum`, `Reversal`, `Drift`, benchmark `BuyHold`, `view` (research copy without test days / held-out stocks) |
 | `supertrader/pfresearch.py` | yearly walk-forward (textbook + walk-forward pick), benchmarks (SPY, equal weight), combined summary, 2008, nearby settings, luck bar, coverage, the research report; `final_test_text` |
 | `supertrader/pfrobust.py` | robustness checks: cost sensitivity (flat cost per side, honest-by-era levels, break-even vs equal weight) and the reversal survivorship stress test (missing index exits, delisting returns) |
 | `supertrader/trend.py` | SPY trend filter: month-end SMA signal, one compounding cash account (T+1, $4,000 order cap, tax at each sale with loss carryforward, optional T-bill interest), periods, whipsaws, the pre-registered criteria, report; FRED T-bill download (`data/cache/tbill_DTB3.csv`); `final_test` + `final_test_text` (the only code that loads SPY's test period) |
+| `supertrader/insider.py` | insider buying: SEC quarterly Form 4 data sets (`data/cache/insider/`, parsed to `purchases.csv`), `qualify` (code P, officers/directors, >= $10k, originals only), `decision_days` (2nd trading day after the filing date), `map_filings` (point-in-time symbol -> membership, CIK check, missing/hidden), `cluster_filter`, `Insider` fixed-slot strategy, `YearlyEW`, criteria, survivorship stress, report. `qualify` + `decision_days` are pure so a daily live job could reuse them |
+| `docs/insider-preregistration.md` | insider rule, 4 trials, 5 criteria, stress test; committed (a4a0829) before code (08d3809) or results |
 | `docs/trend-filter-preregistration.md` | the trend filter's rule, 3 trials, four pass/fail criteria and assumptions, committed (161f5a6) before any code or result; "Final test" section (test-period criteria) committed (e7cf978) before the final-test code |
 | `README.md` | the public overview (for admissions readers, recruiters, programmers): summary, safeguards, results tables, lessons, limitations, how to run. Numbers only from existing results |
 | `docs/make_charts.py` | rebuilds `docs/evolution.png`, `docs/trend.png`, `docs/costs.png` from saved results (research data only; needs `requirements-docs.txt` = matplotlib, not needed by the system itself) |
 | `config/sim.json` | fees (with sources + date checked), slippage, settlement/tax/flat_by/fractional switches (with Alpaca's fractional rules), loss rails as % of budget, evolution settings, basket, holdout, train_frac; `portfolio` (incl. robustness costs) and `trend` (pre-registered) sections |
 | `data/runs/<run id>/` | one evolution run: `checkpoint.json`, `generations.csv`, `hall_of_fame.json`, `summary.txt` (train/val), `final_test_<n>.txt` (gitignored). A `--seeds` batch (or `compare`) also writes `data/runs/<batch>-seeds.txt` and `<batch>-consensus.json` (the consensus bots `final-test --consensus` reads) |
-| `data/runs/portfolio-research-<time>.txt` | each `pf-research` report (gitignored); `portfolio-<strategy>-<settings>-final_test_<n>.txt` for portfolio peeks; `portfolio-robustness-<time>.txt`; `trend-filter-<time>.txt`; `trend-months=10-final_test_<n>.txt` (trend peeks) |
+| `data/runs/portfolio-research-<time>.txt` | each `pf-research` report (gitignored); `portfolio-<strategy>-<settings>-final_test_<n>.txt` for portfolio peeks; `portfolio-robustness-<time>.txt`; `trend-filter-<time>.txt`; `trend-months=10-final_test_<n>.txt` (trend peeks); `insider-<time>.txt` |
 | `trader/config.json` | the user's risk rails (gitignored; recreate with `/trader-setup` on each machine) |
-| `tests/` | cost math, lookahead, rails, gap fills, same-bar worst case, take-profit off, settlement, fractional shares, trade log; evolution (gene ranges, reproducibility, no test/holdout leak, train-only fitness, resume, Ctrl+C, old checkpoints); agreement (clusters, outliers, consensus, nudges, report uses training data only); fitness v3 (R cap, penalty, window scaling, v2 still loads, no mixing); exposure + B&H drawdown; backtest hides test/holdout unless `--peek` (logged); final-test of a consensus bot; portfolio (no lookahead, fills at next open, rebalance diffs + 20% cap + $5 minimum, T+1, costs on flat prices, benchmark fairness, delisting, research never sees test/held-out data, walk-forward pick uses the past, peek logged, EDGAR parsing, ticker-reuse rule, held-out rule); trend filter (month-end rule never looks ahead, next-open fills, tax only at the end for B&H and at each gain for the filter with loss carryforward, cash interest uses yesterday's rate and is taxed, order cap + T+1, whipsaws, criteria, 3 trials recorded, no data past the research years; final test starts at the test start in the last month-end position, never trades before it, logged as one peek) |
+| `tests/` | cost math, lookahead, rails, gap fills, same-bar worst case, take-profit off, settlement, fractional shares, trade log; evolution (gene ranges, reproducibility, no test/holdout leak, train-only fitness, resume, Ctrl+C, old checkpoints); agreement (clusters, outliers, consensus, nudges, report uses training data only); fitness v3 (R cap, penalty, window scaling, v2 still loads, no mixing); exposure + B&H drawdown; backtest hides test/holdout unless `--peek` (logged); final-test of a consensus bot; portfolio (no lookahead, fills at next open, rebalance diffs + 20% cap + $5 minimum, T+1, costs on flat prices, benchmark fairness, delisting, research never sees test/held-out data, walk-forward pick uses the past, peek logged, EDGAR parsing, ticker-reuse rule, held-out rule); trend filter (month-end rule never looks ahead, next-open fills, tax only at the end for B&H and at each gain for the filter with loss carryforward, cash interest uses yesterday's rate and is taxed, order cap + T+1, whipsaws, criteria, 3 trials recorded, no data past the research years; final test starts at the test start in the last month-end position, never trades before it, logged as one peek); insider (transaction code / owner / size / form filtering, filings used two trading days later, point-in-time ticker mapping with CIK check, missing vs hidden, cluster rule, fixed slots, per-sale tax in the engine, 4 trials recorded, stress counting) |
 
 ## How to run
 Setup (Windows, Git Bash):
@@ -100,6 +104,8 @@ python -m supertrader pf-final-test momentum       # THE ONLY way to see a portf
 python -m supertrader pf-final-test drift --settings k=20   # a nearby setting instead of the textbook one
 python -m supertrader trend-download               # T-bill rates from FRED (cash-interest check of the trend filter)
 python -m supertrader trend                        # the pre-registered SPY trend filter on 1994-2015 (research only, no peek)
+python -m supertrader insider-download             # SEC quarterly Form 4 data sets 2006-2015 (40 files, ~0.5 GB, cached) -> purchases.csv
+python -m supertrader insider                      # the pre-registered insider-buying experiment on 2006-2015 (research only, ~35 s)
 python -m supertrader trend-final-test             # THE ONLY way to see the trend filter's test period; logged as a peek (done once: #2)
 ```
 Evolution options: `--population` (200), `--generations` (50, or no limit with `--hours`), `--hours` (total, split
@@ -298,6 +304,21 @@ Trend filter (2026-12-06)
   start uses month-end closes from before it (known at the time). The test period overlaps nothing in research, but
   2016-01..2016-10-03 is used only to warm up the average. One 10-year period with one slow bear (2022), one fast crash
   (2020) and a sharp dip (2018): still a small sample, in the other direction.
+Insider buying (2026-12-07)
+- SEC's bulk data starts in 2006 (research 2006-2015) and has filing DATES, not acceptance times: every filing is
+  treated as known the next trading day and bought the open after (up to one day later than a live bot could).
+- Survivorship: 11-26% of qualifying filings at S&P 500 members each year have no Yahoo prices (mostly bought or
+  bankrupt companies), so they can't be traded; another ~20% are on held-out tickers (hidden). The stress test's
+  "all missing ones lose 30% / 100%" is a harsh bound (most missing companies were buyouts at a premium).
+- The pre-registered stress formula was flawed (it counted every filing, even repeats for a company already in a slot,
+  and added compounding losses, so values went below zero). The report shows it literally and a corrected version
+  (counted like real signals, losses compounded), labeled as fixed after the first run. The verdict doesn't use it.
+- Ticker mapping trusts the symbol written on each filing (self-reported; 15 or fewer filings a year dropped by the
+  CIK check). Company size is proxied by 20-day $ volume (market caps aren't in our data).
+- One compounding account with tax at each sale; equal weight is rebalanced yearly with the same per-sale tax. A buy
+  that can't fully fill for lack of settled cash stays partial (slots re-decided daily).
+- Opportunistic vs routine insiders (Cohen, Malloy & Pomorski) isn't modeled: it needs 3 years of history per insider.
+- Broader (small-cap) universe deferred: it needs a new price download and has far worse survivorship.
 
 ## Status / next steps
 - 2026-12-04: Part 1 done. 32 tests pass. Data for 40 tickers cached; ma_cross/dip_buy backtests run on 1h and 1d.
@@ -388,6 +409,14 @@ Trend filter (2026-12-06)
   B&H +$1,137, "split"; not final-tested.
 - 2026-12-07: README.md + 3 charts (docs/make_charts.py; matplotlib in requirements-docs.txt). Nothing re-run on hidden
   data: peek count still 2, pf_trials still 17 strategy / 39 robustness. 103 tests pass.
+- 2026-12-07: insider buying, pre-registered (a4a0829) before code (08d3809) or results. 111 tests pass. 102,657
+  qualifying filings (all US issuers) 2006-2015; at S&P 500 members 332-1,107 a year, ~40 per year get a slot (20 slots
+  x ~2 turns). Textbook (hold 126 days, 20 slots), honest costs, 25% tax at each gain: after tax $1,718 vs equal weight
+  $1,892 and SPY $1,673; Sharpe 0.43 vs 0.50 (edge +0.07, luck bar 0.78 for 21 trials over 10 years); beat equal weight
+  in 3 of 10 years; 2x costs $1,695 vs $1,889; yearly edges sum to -1.8 points with 2009 alone +31.0; max DD 63.4% vs
+  53.2%; 2008 -43.9% vs -35.7%. FAIL on all 5 criteria. Sensitivity (information only): hold 63 days $2,313 (beats
+  equal weight on money but fails Sharpe/luck, years and concentration), hold 252 days $1,753, cluster 2+ $1,435.
+  Survivorship stress (corrected, harsh): edge -$1,030 at -30%, -$780 at -100%. Peek count still 2.
 - Next: (0) portfolio phase: no strategy earned a peek (robustness checks agree). Options: a cheaper-to-trade variant (e.g. momentum with a
   turnover buffer: only replace a holding when it falls well out of the top k) counts as a new trial; or accept that
   equal-weight buy & hold of the universe is the bar to beat. (1) overnight v3 batches with the wider ranges: `python -m supertrader evolve --seeds 10 --population 1000

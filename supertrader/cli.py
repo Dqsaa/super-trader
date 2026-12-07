@@ -1,5 +1,5 @@
 """Command line:  python -m supertrader download | backtest | bench | evolve | resume | show-champion | sensitivity |
-compare | final-test | pf-download | pf-research | pf-robustness | pf-final-test (add -h to any for help)."""
+compare | final-test | pf-download | pf-research | pf-robustness | pf-final-test | trend-download | trend (add -h to any for help)."""
 import argparse
 import datetime
 import json
@@ -756,6 +756,32 @@ def cmd_pf_final_test(a, sim):
         fh.write(text + "\n")
     print(f"{text}\n\nLogged as peek #{total + 1} in {tradelog.DB} (table evo_final_tests); saved in {path}.")
 
+def cmd_trend_download(a, sim):
+    """The T-bill rates for the trend filter's cash-interest check (FRED, free, no key). SPY comes from `download`."""
+    from . import trend
+    path, df = trend.download_tbill(sim["trend"]["tbill_series"])
+    print(f"Saved {len(df)} daily T-bill rates ({df['date'].iloc[0]}..{df['date'].iloc[-1]}) in {path}.")
+
+
+def cmd_trend(a, sim):
+    """The pre-registered SPY trend filter on the research period. Prints and saves the report."""
+    from . import trend
+    rails = load_rails(sim["rails_pct_of_budget"])
+    S = trend.load_spy(sim["trend"])
+    try:
+        rate = trend.tbill_rates(S["dates"], sim["trend"]["tbill_series"])
+    except FileNotFoundError:
+        rate = None
+        print("No T-bill rates cached (python -m supertrader trend-download): skipping the cash-interest check.")
+    out, i0, i1 = trend.run(S, sim, rails, rate)
+    text, _ = trend.report(out, i0, i1, S, sim, tradelog.count_trials(), tradelog.count_trials(kind="robustness"))
+    os.makedirs(RUNS, exist_ok=True)
+    path = os.path.join(RUNS, f"trend-filter-{datetime.datetime.now():%Y%m%d-%H%M%S}.txt")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    print(f"{text}\n\nSaved in {path}.")
+
+
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="python -m supertrader", description=__doc__)
@@ -819,9 +845,11 @@ def main(argv=None):
     pf_ = sub.add_parser("pf-final-test", help="portfolio phase: test period + held-out stocks for one strategy (logged)")
     pf_.add_argument("strategy", choices=["momentum", "reversal", "drift"])
     pf_.add_argument("--settings", default="", help="override textbook settings, e.g. k=20 (default: textbook)")
+    sub.add_parser("trend-download", help="trend filter: T-bill rates from FRED for the cash-interest check")
+    sub.add_parser("trend", help="trend filter: the pre-registered SPY 10-month rule on the research period")
 
     a = p.parse_args(argv)
     {"download": cmd_download, "backtest": cmd_backtest, "bench": cmd_bench, "evolve": cmd_evolve,
      "resume": cmd_resume, "show-champion": cmd_show_champion, "sensitivity": cmd_sensitivity, "compare": cmd_compare,
      "final-test": cmd_final_test, "pf-download": cmd_pf_download, "pf-research": cmd_pf_research, "pf-robustness": cmd_pf_robustness,
-     "pf-final-test": cmd_pf_final_test}[a.cmd](a, load_sim())
+     "pf-final-test": cmd_pf_final_test, "trend-download": cmd_trend_download, "trend": cmd_trend}[a.cmd](a, load_sim())

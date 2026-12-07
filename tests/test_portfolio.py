@@ -220,3 +220,56 @@ def test_equal_weight_benchmark_invests_in_hundreds_of_stocks():
     P = panel(days=300, m=400, flat=True)
     ew = backtest(P, BuyHold(False), 100, 200, CFG, rails(), scale=100)
     assert 0.88 < ew["invested"] < 0.91 and ew["trades"] == 2 * 400       # every stock bought once, sold at the end
+
+
+# ---- robustness checks ---------------------------------------------------------------------------------------
+from supertrader import pfrobust, tradelog
+
+
+def test_cost_levels_none_and_flat():
+    P = panel(flat=True)
+    free = backtest(P, Reversal(1, 5), 100, 200, pfrobust.with_cost(CFG, "none"), rails(), max_pct=20)
+    assert free["trades"] > 0 and free["ret"] == pytest.approx(0.0) and free["costs"] == 0.0     # no costs at all
+    m = backtest(P, Script({99: {0: 0.5}}), 100, 110, pfrobust.with_cost(CFG, 0.1), rails(), max_pct=None)
+    assert fills_on(m, 100)[0][3] == pytest.approx(50 * 1.001)                                    # flat 0.1% per side
+    eras = [{"from": 2002, "to": 2003, "pct": 0.1}, {"from": 2004, "to": 2007, "pct": 0.05}]
+    assert pfrobust.level_of("honest", 2005, eras) == 0.05 and pfrobust.level_of("honest x2", 2002, eras) == 0.2
+    assert CFG["slippage"].get("flat_pct") is None                                                # cfg not changed
+
+
+def test_break_even_is_where_the_after_tax_gap_closes():
+    class Fake:                     # the strategy beats equal weight by (0.2 - cost) per year, before tax
+        def strategy(self, name, s, years, c):
+            return {Y: {"ret": 0.3 - c} for Y in years}
+
+        def ew(self, years, c):
+            return {Y: {"ret": 0.1} for Y in years}
+    assert pfrobust.break_even(Fake(), "x", {}, [2002, 2003], 1000, 0.25) == pytest.approx(0.2, abs=1e-3)
+
+    class Worse(Fake):
+        def strategy(self, name, s, years, c):
+            return {Y: {"ret": 0.05 - c} for Y in years}
+    assert pfrobust.break_even(Worse(), "x", {}, [2002], 1000, 0.25) is None
+
+
+def test_survivorship_stress_counts_missing_exits_and_charges_both_sides():
+    R = panel(start="2002-01-01", days=600, m=3)
+    R["member"][:, 1] = False                                                # S1: no usable prices (missing)
+    sp = {"S0": [("2002-01-01", "2003-06-02")], "S1": [("2001-01-02", "2003-03-03")],
+          "BADQ": [("2001-01-02", "2002-09-16")], "HID": [("2001-01-02", "2002-05-01")], "S2": [("2002-01-01", None)]}
+    exits, members = pfrobust.missing_exits(R, sp, {"HID"}, [2002, 2003])
+    assert [x[0] for x in exits[2002]] == ["BADQ"] and exits[2002][0][2]     # a known bankruptcy; HID is held out
+    assert [x[0] for x in exits[2003]] == ["S1"] and not exits[2003][0][2]   # S0 has prices, so it isn't missing
+    assert members[2002] == 4 and members[2003] == 3                         # S0, S1, BADQ, S2 (not HID); then S0, S1, S2
+    rev, ew = pfrobust.stress_extra(exits, members, -0.3, 10, True, 1000)
+    assert rev[2002] == pytest.approx(-27.0) and rev[2003] == 0              # one slot of $90 loses 30%
+    assert ew[2002] == pytest.approx(0.9 * 1000 / 4 * -0.3)                  # equal weight held BADQ at 1/4
+    rev_all, _ = pfrobust.stress_extra(exits, members, -1.0, 10, False, 1000)
+    assert rev_all[2003] == pytest.approx(-90.0)
+
+
+def test_robustness_runs_are_recorded_but_not_counted_as_strategies(tmp_path):
+    db = str(tmp_path / "t.sqlite")
+    tradelog.record_trial("momentum", "k=10", db)
+    tradelog.record_trial("momentum", "k=10 | cost 0.05%", db, kind="robustness")
+    assert tradelog.count_trials(db) == 1 and tradelog.count_trials(db, kind="robustness") == 1

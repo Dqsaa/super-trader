@@ -51,6 +51,7 @@ Read this file first on any new machine: it is the project's memory.
 | `supertrader/pfdata.py` | portfolio phase data: past S&P 500 members (github.com/fja05680/sp500, MIT), daily bars for each into `data/cache/pf/1d/`, `panel.npz` (all stocks on SPY's calendar), membership matrix with the ticker-reuse rule, held-out rule, SEC EDGAR earnings 8-K dates (`earnings.csv`) |
 | `supertrader/portfolio.py` | portfolio engine (`backtest`: decide at a close, sells then settled-cash buys at the next open, T+1, costs, fractional, 20% cap, $5 min order, window end sells all), strategies `Momentum`, `Reversal`, `Drift`, benchmark `BuyHold`, `view` (research copy without test days / held-out stocks) |
 | `supertrader/pfresearch.py` | yearly walk-forward (textbook + walk-forward pick), benchmarks (SPY, equal weight), combined summary, 2008, nearby settings, luck bar, coverage, the research report; `final_test_text` |
+| `supertrader/pfrobust.py` | robustness checks: cost sensitivity (flat cost per side, honest-by-era levels, break-even vs equal weight) and the reversal survivorship stress test (missing index exits, delisting returns) |
 | `config/sim.json` | fees (with sources + date checked), slippage, settlement/tax/flat_by/fractional switches (with Alpaca's fractional rules), loss rails as % of budget, evolution settings, basket, holdout, train_frac |
 | `data/runs/<run id>/` | one evolution run: `checkpoint.json`, `generations.csv`, `hall_of_fame.json`, `summary.txt` (train/val), `final_test_<n>.txt` (gitignored). A `--seeds` batch (or `compare`) also writes `data/runs/<batch>-seeds.txt` and `<batch>-consensus.json` (the consensus bots `final-test --consensus` reads) |
 | `data/runs/portfolio-research-<time>.txt` | each `pf-research` report (gitignored); `portfolio-<strategy>-<settings>-final_test_<n>.txt` for portfolio peeks |
@@ -87,6 +88,7 @@ python -m supertrader final-test <run id>          # THE ONLY way to see an evol
 python -m supertrader final-test <run id> --consensus A   # the same for cluster A's consensus bot of that run's batch (run compare first)
 python -m supertrader pf-download                  # portfolio phase: past S&P 500 members, ~1,200 daily-bar files (~25 min first time), SEC earnings dates
 python -m supertrader pf-research                  # walk-forward report on 2002-2015 (research years only; records each setting in pf_trials)
+python -m supertrader pf-robustness                # cost sensitivity + break-even + reversal survivorship stress (research years, ~30 s)
 python -m supertrader pf-final-test momentum       # THE ONLY way to see a portfolio strategy's test period + held-out stocks; logged as a peek
 python -m supertrader pf-final-test drift --settings k=20   # a nearby setting instead of the textbook one
 ```
@@ -243,6 +245,18 @@ Portfolio research (2026-12-06)
   Pessimistic on purpose, and it hits high-turnover strategies hardest (reversal, then momentum).
 - T+1: a rebalance sells at the next open and buys with settled cash, the rest a day later, so weekly reversal
   enters a day late (real for a cash account; the effect decays within days).
+- Robustness (pf-robustness): honest costs per side by era (2002-03 0.10%, 2004-07 0.05%, 2008-09 0.10%, 2010-15
+  0.03%; sources in config/sim.json) were fixed and committed (b398107) BEFORE the check ran. They are averages for
+  S&P 500 stocks; reversal buys the week's biggest losers, which trade at wider spreads (Chen & Velikov 2023: ~4x the
+  median), so "honest x2" is the fairer guess for reversal (a caveat noticed after seeing results). Flat costs ignore
+  market impact (fine at $1,000). Fees still round up per order (~0.03% of a $90 sale), which matters at 0.02%.
+- Survivorship stress: events = members that left the index with no usable prices (203 in 2002-2015; 17 known
+  bankruptcies, final ticker ending in Q). Realistic case = known bankruptcies at Shumway's -30%; it assumes reversal
+  caught each one in its final week (harsh) but not the weeks of decline before (lenient). "Every missing exit" is
+  an impossible bound (most were buyouts). Amounts are on the starting $1,000; Sharpe can't include the adjustment.
+- pf_trials has a `kind` column: 'strategy' (14, the luck count) vs 'robustness' (30: the same textbook strategies
+  re-scored; counting them would raise the 14-year bar from 0.61 to 0.74). Relabeling a scenario creates a new row:
+  delete the old label's rows (done once, 2026-12-06).
 - The walk-forward pick scores the previous 5 yearly windows by average after-tax return / average max drawdown.
 - The test start is frozen at 2016-10-04 (Part 2's daily cut) in config/sim.json; held-out = sha256 rule (~20%)
   plus Part 2's held-out stocks. pf_trials counts every strategy/setting ever run on research data (14 so far).
@@ -310,7 +324,15 @@ Portfolio research (2026-12-06)
   Sharpe 0.37 (EW 0.78), behind even before costs. Nearby settings and the walk-forward pick didn't change the picture.
   Luck bar: 0.61 Sharpe (14 combinations, 14 years), 0.94 for drift (6 years). NONE clears it, on raw Sharpe or on the
   edge over equal weight. No pf-final-test run: peek count still 1 (the user's consensus-A final-test of 2026-12-06).
-- Next: (0) portfolio phase: no strategy earned a peek. Options: a cheaper-to-trade variant (e.g. momentum with a
+- 2026-12-06 (later): robustness checks (`pf-robustness`), research years only, textbook settings, after tax vs
+  equal weight at the same cost. 92 tests pass. Break-even cost per side: momentum 0.005% (it ties equal weight even
+  at zero cost: +$37 over 14 years), reversal 0.142%, drift none (trails at zero cost). At honest costs by era:
+  momentum -$47 vs EW, drift -$200, reversal +$937 (Sharpe 0.63, vs-EW Sharpe 0.45 < luck bar 0.61), but at 2x honest
+  only +$285. Survivorship (before costs): reversal's edge +$2,345 drops to +$1,897 (known bankruptcies at -30%),
+  +$1,525 (-55%), +$854 (-100%). Honest costs AND realistic survivorship: +$553 vs EW over 14 years, beat EW in 5/14
+  years; 2008-2009 alone +$689, the other 12 years -$136; at 2x honest costs -$127. Verdict: no dependable edge.
+  Peek count still 1.
+- Next: (0) portfolio phase: no strategy earned a peek (robustness checks agree). Options: a cheaper-to-trade variant (e.g. momentum with a
   turnover buffer: only replace a holding when it falls well out of the top k) counts as a new trial; or accept that
   equal-weight buy & hold of the universe is the bar to beat. (1) overnight v3 batches with the wider ranges: `python -m supertrader evolve --seeds 10 --population 1000
   --hours 4 --workers 8 && python -m supertrader evolve --seeds 10 --population 1000 --hours 4 --bars daily

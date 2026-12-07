@@ -137,19 +137,24 @@ def _pf(db, fn):
         with con:
             con.execute("CREATE TABLE IF NOT EXISTS pf_trials (strategy TEXT, settings TEXT, first_run TEXT, runs INTEGER,"
                         " PRIMARY KEY (strategy, settings))")
+            if "kind" not in {r[1] for r in con.execute("PRAGMA table_info(pf_trials)")}:   # added 2026-12-06
+                con.execute("ALTER TABLE pf_trials ADD COLUMN kind TEXT DEFAULT 'strategy'")
             return fn(con)
     finally:
         con.close()
 
 
-def record_trial(strategy, settings, db=None):
-    """Count one strategy/setting combination run on research data (every combination ever tried stays counted)."""
+def record_trial(strategy, settings, db=None, kind="strategy"):
+    """Count one run on research data (every combination ever tried stays counted). kind 'strategy' = a strategy/
+    setting combination one could pick; 'robustness' = the same strategy re-scored under other assumptions (costs,
+    survivorship). Both are recorded; reports show both counts."""
     now = datetime.datetime.now().isoformat(timespec="seconds")
     _pf(db or DB, lambda con: con.execute(
-        "INSERT INTO pf_trials VALUES (?, ?, ?, 1) ON CONFLICT (strategy, settings) DO UPDATE SET runs = runs + 1",
-        (strategy, settings, now)))
+        "INSERT INTO pf_trials (strategy, settings, first_run, runs, kind) VALUES (?, ?, ?, 1, ?) "
+        "ON CONFLICT (strategy, settings) DO UPDATE SET runs = runs + 1", (strategy, settings, now, kind)))
 
 
-def count_trials(db=None):
-    """How many different strategy/setting combinations have been tried on research data."""
-    return _pf(db or DB, lambda con: con.execute("SELECT COUNT(*) FROM pf_trials").fetchone()[0])
+def count_trials(db=None, kind="strategy"):
+    """How many different combinations of this kind have been tried on research data."""
+    return _pf(db or DB, lambda con: con.execute("SELECT COUNT(*) FROM pf_trials WHERE COALESCE(kind, 'strategy') = ?",
+                                                 (kind,)).fetchone()[0])

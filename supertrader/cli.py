@@ -1,5 +1,5 @@
 """Command line:  python -m supertrader download | backtest | bench | evolve | resume | show-champion | sensitivity |
-compare | final-test | pf-download | pf-research | pf-final-test (add -h to any for help)."""
+compare | final-test | pf-download | pf-research | pf-robustness | pf-final-test (add -h to any for help)."""
 import argparse
 import datetime
 import json
@@ -724,6 +724,23 @@ def cmd_pf_research(a, sim):
     print(f"{text}\n\nSaved in {path}.")
 
 
+def cmd_pf_robustness(a, sim):
+    """Cost sensitivity + survivorship stress test, research years only. Prints and saves the report."""
+    from . import pfrobust
+    pfc, rails = sim["portfolio"], load_rails(sim["rails_pct_of_budget"])
+    P, R, held = pfresearch.load(pfc, sim)
+    del P                                                  # research never keeps the full panel
+    sp = pfdata.spans()
+    hidden = set(pfdata.held_out(list(sp), sim["universe"]["holdout"], pfc["holdout_share"]))
+    print("Running the cost sensitivity and survivorship checks on research years (~1 minute)...")
+    text, _ = pfrobust.robustness(R, sim, rails, pfc, sp, hidden)
+    os.makedirs(RUNS, exist_ok=True)
+    path = os.path.join(RUNS, f"portfolio-robustness-{datetime.datetime.now():%Y%m%d-%H%M%S}.txt")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    print(f"{text}\n\nSaved in {path}.")
+
+
 def cmd_pf_final_test(a, sim):
     """The ONLY way to see a portfolio strategy's test-period and held-out results. Logged as a peek."""
     pfc, rails = sim["portfolio"], load_rails(sim["rails_pct_of_budget"])
@@ -798,6 +815,7 @@ def main(argv=None):
     pd_.add_argument("--refresh", action="store_true", help="re-download tickers already cached")
     pd_.add_argument("--no-earnings", action="store_true", help="skip SEC EDGAR (the drift strategy then has no events)")
     sub.add_parser("pf-research", help="portfolio phase: walk-forward report on research years (no test data)")
+    sub.add_parser("pf-robustness", help="portfolio phase: cost sensitivity + survivorship stress test (research years)")
     pf_ = sub.add_parser("pf-final-test", help="portfolio phase: test period + held-out stocks for one strategy (logged)")
     pf_.add_argument("strategy", choices=["momentum", "reversal", "drift"])
     pf_.add_argument("--settings", default="", help="override textbook settings, e.g. k=20 (default: textbook)")
@@ -805,5 +823,5 @@ def main(argv=None):
     a = p.parse_args(argv)
     {"download": cmd_download, "backtest": cmd_backtest, "bench": cmd_bench, "evolve": cmd_evolve,
      "resume": cmd_resume, "show-champion": cmd_show_champion, "sensitivity": cmd_sensitivity, "compare": cmd_compare,
-     "final-test": cmd_final_test, "pf-download": cmd_pf_download, "pf-research": cmd_pf_research,
+     "final-test": cmd_final_test, "pf-download": cmd_pf_download, "pf-research": cmd_pf_research, "pf-robustness": cmd_pf_robustness,
      "pf-final-test": cmd_pf_final_test}[a.cmd](a, load_sim())

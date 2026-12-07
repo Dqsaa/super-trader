@@ -191,10 +191,21 @@ STRATEGIES = {"momentum": Momentum, "reversal": Reversal, "drift": Drift}
 
 
 # ---- the engine ---------------------------------------------------------------------------------------------
-def backtest(P, strat, a, b, cfg, rails, scale=1.0, max_pct=None):
+def slip_row(adv_row, cfg):
+    """Slippage per side for one day's fills: the cost model (costs.py), or cfg["slippage"]["flat_pct"] for every
+    stock (the cost-sensitivity check)."""
+    flat = cfg["slippage"].get("flat_pct")
+    if flat is not None:
+        return np.full(len(adv_row), flat / 100)
+    return C.slippage_pct(adv_row, True, cfg["slippage"])
+
+
+def backtest(P, strat, a, b, cfg, rails, scale=1.0, max_pct=None, delist_return=None):
     """Run `strat` on days a..b-1 (needs a >= 1: the first decision is at the close of day a-1).
     scale: budget multiplier (benchmarks with hundreds of stocks run on 100x the money, see pf_benchmark_note).
     max_pct: max % of the account per stock (rule 1), None for benchmarks.
+    delist_return: if set (e.g. -0.30), a held stock whose prices stop for good is sold at its last close x
+    (1 + delist_return) instead of its last close (the survivorship stress test).
     Returns metrics: ret, after_tax, max_dd, invested (average share of the account in stocks), trades,
     costs (slippage + fees), daily (daily returns), all in units of the $1,000 account (scale undone)."""
     if a < 1 or b - a < 2:
@@ -210,6 +221,7 @@ def backtest(P, strat, a, b, cfg, rails, scale=1.0, max_pct=None):
     px = np.where(np.isfinite(c[a - 1]), c[a - 1], np.nan)        # last known price of each column
     cash, unsettled, pend_sell, pend_buy = budget, {}, {}, {}
     trades, slip_paid, fees_paid, fills = 0, 0.0, 0.0, []      # fills: (day, column, +bought / -sold, price)
+    delisted = 0                                                # held stocks whose prices stopped for good
     curve, invested = [budget], []
 
     def sell(i, j, q, raw, s):
@@ -248,10 +260,12 @@ def backtest(P, strat, a, b, cfg, rails, scale=1.0, max_pct=None):
     decide(a - 1, budget)
     for i in range(a, b):
         cash += unsettled.pop(i, 0.0)                                  # yesterday's sales have settled
-        slip = C.slippage_pct(adv[i], True, cfg["slippage"])           # daily bars fill at the (wide) open
+        slip = slip_row(adv[i], cfg)                                   # daily bars fill at the (wide) open
         for j in np.flatnonzero(qty):                                  # delisted: no price ever again
             if last[j] < i:
-                sell(i, j, qty[j], c[last[j], j], slip[j] if np.isfinite(adv[last[j], j]) else slip.max())
+                delisted += 1
+                sell(i, j, qty[j], c[last[j], j] * (1 + (delist_return or 0.0)),
+                     slip[j] if np.isfinite(adv[last[j], j]) else slip.max())
                 pend_sell.pop(j, None)
                 pend_buy.pop(j, None)
         for j in list(pend_sell):                                      # 1) sells at the open
@@ -286,7 +300,7 @@ def backtest(P, strat, a, b, cfg, rails, scale=1.0, max_pct=None):
         invested.append(value / eq if eq > 0 else 0.0)
         if i < b - 1 and i in strat_days:
             decide(i, eq)
-    slip = C.slippage_pct(adv[b - 1], True, cfg["slippage"])
+    slip = slip_row(adv[b - 1], cfg)
     for j in np.flatnonzero(qty):                                      # window end: sell everything at the close
         sell(b - 1, j, qty[j], px[j], slip[j] if np.isfinite(slip[j]) else slip.max())
     final = cash + sum(unsettled.values())
@@ -296,5 +310,5 @@ def backtest(P, strat, a, b, cfg, rails, scale=1.0, max_pct=None):
     ret = final / budget - 1
     return {"ret": ret, "after_tax": after_tax(ret, tax), "max_dd": float(np.max((peak - eqc) / peak)),
             "invested": float(np.mean(invested)), "trades": trades, "costs": (slip_paid + fees_paid) / scale,
-            "daily": np.diff(eqc) / eqc[:-1], "fills": fills,
+            "daily": np.diff(eqc) / eqc[:-1], "fills": fills, "delisted": delisted,
             "start": str(P["dates"][a]), "end": str(P["dates"][b - 1])}

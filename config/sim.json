@@ -103,5 +103,22 @@
       "drift": {"first_test_year": 2010, "textbook": {"hold_days": 60, "k": 10, "top_frac": 0.1},
                 "nearby": [{"hold_days": 20}, {"hold_days": 40}, {"k": 5}, {"k": 20}]}
     }
+  },
+  "trend": {
+    "_how": "SPY trend filter (supertrader/trend.py, `trend` command). PRE-REGISTERED 2026-12-06 before any trend code or result existed: see docs/trend-filter-preregistration.md. Never change after results; a changed rule is a new trial.",
+    "ticker": "SPY",
+    "first_year": 1994,
+    "last_year": 2015,
+    "textbook_months": 10,
+    "sensitivity_months": [8, 12],
+    "criteria": {"dd_cut": 0.30, "sharpe_slack": 0.05, "crashes": ["2000-02 crash", "2008-09 crash"]},
+    "periods": {"2000-02 crash": [2000, 2002], "2003-07 bull": [2003, 2007], "2008-09 crash": [2008, 2009], "2010-15 bull": [2010, 2015]},
+    "honest_costs_early": [
+      {"from": 1994, "to": 1996, "pct": 0.15, "why": "SPY quoted at the minimum tick of 1/8 dollar: half a tick at SPY's real price of ~$45-75 = 0.08-0.14% per side, rounded up."},
+      {"from": 1997, "to": 2001, "pct": 0.05, "why": "Sixteenths from mid-1997, decimals in 2001: half of 1/16 at ~$75-150 = 0.02-0.04% per side, rounded up."}
+    ],
+    "_honest_costs_later": "2002-2015 reuse portfolio.robustness.honest_costs (S&P 500 stock levels; pessimistic for SPY, whose post-decimal spread was ~1 cent on ~$100).",
+    "tbill_series": "DTB3",
+    "_tbill": "FRED 3-month T-bill, secondary market, daily, % per year. Cash-interest assumption check only (cash at 0% is the main case). Each day uses the previous trading day's rate."
   }
 }

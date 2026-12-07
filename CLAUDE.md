@@ -6,7 +6,9 @@ Read this file first on any new machine: it is the project's memory.
 ## Big picture
 - **Part 1** (done): fast, realistic paper trader + backtester for US stocks.
 - **Part 2** (done): genetic algorithm over a population of strategies (kill losers, breed winners).
-- **Part 3** (next): neuroevolution (NEAT) so bots can find new patterns.
+- **Portfolio research** (2026-12-06, first pass done): textbook portfolio strategies (momentum, short-term reversal,
+  post-earnings drift) on past S&P 500 members, walk-forward, no evolution. See "Portfolio research" below.
+- **Part 3** (later): neuroevolution (NEAT) so bots can find new patterns.
 - **Later**: P&L dashboard; the champion paper-trades live 24/7 on a Raspberry Pi 5 (64-bit Linux, ARM, over SSH).
   Heavy evolution runs on the PC (Ryzen 7 5800X, 16 threads, 32 GB RAM, Windows 11).
 
@@ -46,10 +48,14 @@ Read this file first on any new machine: it is the project's memory.
 | `supertrader/tradelog.py` | SQLite (`data/trades.sqlite`) for the dashboard: backtest runs + trades; evolution runs (with `fitness_version`), generations, species, hall of fame; every peek in `evo_final_tests` (final-test on a champion or consensus bot, `backtest --peek`) |
 | `supertrader/agree.py` | do seeds agree? pure functions: gene nudges + sensitivity, which genes matter, clusters, outliers, consensus bot, verdict |
 | `supertrader/cli.py` | `download`, `backtest`, `bench`, `evolve`, `resume`, `show-champion`, `sensitivity`, `compare`, `final-test` (`--consensus X`); backtest report (train only unless `--peek`), run summary (train/val), final-test report, seeds comparison (clusters, outliers, consensus bots, validation $ vs B&H); exposure table in every report |
+| `supertrader/pfdata.py` | portfolio phase data: past S&P 500 members (github.com/fja05680/sp500, MIT), daily bars for each into `data/cache/pf/1d/`, `panel.npz` (all stocks on SPY's calendar), membership matrix with the ticker-reuse rule, held-out rule, SEC EDGAR earnings 8-K dates (`earnings.csv`) |
+| `supertrader/portfolio.py` | portfolio engine (`backtest`: decide at a close, sells then settled-cash buys at the next open, T+1, costs, fractional, 20% cap, $5 min order, window end sells all), strategies `Momentum`, `Reversal`, `Drift`, benchmark `BuyHold`, `view` (research copy without test days / held-out stocks) |
+| `supertrader/pfresearch.py` | yearly walk-forward (textbook + walk-forward pick), benchmarks (SPY, equal weight), combined summary, 2008, nearby settings, luck bar, coverage, the research report; `final_test_text` |
 | `config/sim.json` | fees (with sources + date checked), slippage, settlement/tax/flat_by/fractional switches (with Alpaca's fractional rules), loss rails as % of budget, evolution settings, basket, holdout, train_frac |
 | `data/runs/<run id>/` | one evolution run: `checkpoint.json`, `generations.csv`, `hall_of_fame.json`, `summary.txt` (train/val), `final_test_<n>.txt` (gitignored). A `--seeds` batch (or `compare`) also writes `data/runs/<batch>-seeds.txt` and `<batch>-consensus.json` (the consensus bots `final-test --consensus` reads) |
+| `data/runs/portfolio-research-<time>.txt` | each `pf-research` report (gitignored); `portfolio-<strategy>-<settings>-final_test_<n>.txt` for portfolio peeks |
 | `trader/config.json` | the user's risk rails (gitignored; recreate with `/trader-setup` on each machine) |
-| `tests/` | cost math, lookahead, rails, gap fills, same-bar worst case, take-profit off, settlement, fractional shares, trade log; evolution (gene ranges, reproducibility, no test/holdout leak, train-only fitness, resume, Ctrl+C, old checkpoints); agreement (clusters, outliers, consensus, nudges, report uses training data only); fitness v3 (R cap, penalty, window scaling, v2 still loads, no mixing); exposure + B&H drawdown; backtest hides test/holdout unless `--peek` (logged); final-test of a consensus bot |
+| `tests/` | cost math, lookahead, rails, gap fills, same-bar worst case, take-profit off, settlement, fractional shares, trade log; evolution (gene ranges, reproducibility, no test/holdout leak, train-only fitness, resume, Ctrl+C, old checkpoints); agreement (clusters, outliers, consensus, nudges, report uses training data only); fitness v3 (R cap, penalty, window scaling, v2 still loads, no mixing); exposure + B&H drawdown; backtest hides test/holdout unless `--peek` (logged); final-test of a consensus bot; portfolio (no lookahead, fills at next open, rebalance diffs + 20% cap + $5 minimum, T+1, costs on flat prices, benchmark fairness, delisting, research never sees test/held-out data, walk-forward pick uses the past, peek logged, EDGAR parsing, ticker-reuse rule, held-out rule) |
 
 ## How to run
 Setup (Windows, Git Bash):
@@ -79,6 +85,10 @@ python -m supertrader sensitivity <run id>         # nudge each champion gene +-
 python -m supertrader compare <run id>             # redo a --seeds batch's comparison (any run of the batch; ~6 s for 10)
 python -m supertrader final-test <run id>          # THE ONLY way to see an evolved bot's test + held-out scores; logged as a peek
 python -m supertrader final-test <run id> --consensus A   # the same for cluster A's consensus bot of that run's batch (run compare first)
+python -m supertrader pf-download                  # portfolio phase: past S&P 500 members, ~1,200 daily-bar files (~25 min first time), SEC earnings dates
+python -m supertrader pf-research                  # walk-forward report on 2002-2015 (research years only; records each setting in pf_trials)
+python -m supertrader pf-final-test momentum       # THE ONLY way to see a portfolio strategy's test period + held-out stocks; logged as a peek
+python -m supertrader pf-final-test drift --settings k=20   # a nearby setting instead of the textbook one
 ```
 Evolution options: `--population` (200), `--generations` (50, or no limit with `--hours`), `--hours` (total, split
 evenly between seeds), `--seed` (42), `--seeds` (1), `--bars` (hourly/daily), `--workers` (default `evolution.workers` in
@@ -208,6 +218,39 @@ Evolution (Part 2)
   window, not across windows of different length. Return/maxDD uses each account's max drawdown on bar closes.
 - final-test of a consensus bot reads `<batch>-consensus.json` as of the last `compare`: resume the batch and the
   letters/genes can change, so run `compare` again first. Its peeks are logged as `<batch>-consensus-<letter>`.
+Portfolio research (2026-12-06)
+- Universe = S&P 500 members on each decision day (github.com/fja05680/sp500, MIT; first ~5 years may miss some
+  symbols per its author). Survivorship bias remains: Yahoo has no data for roughly half of past members (mostly
+  bankrupt, bought, or renamed companies; the report prints coverage per year). The missing ones are mostly the worst
+  outcomes, so every result is too good; "buy the losers" (reversal) is flattered most. Comparing with equal-weight
+  buy & hold of the SAME stocks cancels part of it.
+- Ticker reuse: a span counts only if the ticker's prices exist within 31 days of the span's start. A ticker that
+  later belonged to a company with OLDER history (e.g. "T": SBC's history under AT&T's old ticker) slips through and
+  trades the wrong company's prices for that span. Not measured.
+- Delisting: a held stock whose prices stop is sold at its last close (optimistic for bankruptcies, and the engine
+  knows the prices won't come back: mild lookahead). No adjustment for delisting returns.
+- Drift: earnings dates = acceptance time of 8-Ks with item 2.02 (exists since Aug 2004; SEC's acceptance time is New
+  York time despite its 'Z'). Only companies in SEC's CURRENT ticker map get dates (extra survivorship bias), and an
+  8-K can come days after the actual release (rare for large caps). Reaction = 3-day return minus SPY's, not the
+  textbook earnings surprise vs analyst estimates (not free). Releases before the 16:00 close count that day.
+- A month = 21 trading days, a week = 5 for lookbacks. Sharpe uses no risk-free rate (lowers everything alike).
+- Each walk-forward year is a fresh $1,000 account that sells everything at the year's last close (one extra round
+  trip a year for every strategy and benchmark; taxes per year, no carry-forward of losses).
+- Equal-weight buy & hold runs on 100x the money (fees round up per order to the cent; at $1,000 its ~$2 positions
+  would mostly pay rounding) and is reported per $1,000. Strategies run on the real $1,000.
+- Costs reuse the hourly model on daily bars: every fill is at the open (x1.5 opening slippage) and the liquidity
+  multiplier uses dividend-adjusted dollar volume vs $1B/day, so 1990s/2000s fills pay up to 0.75% per side.
+  Pessimistic on purpose, and it hits high-turnover strategies hardest (reversal, then momentum).
+- T+1: a rebalance sells at the next open and buys with settled cash, the rest a day later, so weekly reversal
+  enters a day late (real for a cash account; the effect decays within days).
+- The walk-forward pick scores the previous 5 yearly windows by average after-tax return / average max drawdown.
+- The test start is frozen at 2016-10-04 (Part 2's daily cut) in config/sim.json; held-out = sha256 rule (~20%)
+  plus Part 2's held-out stocks. pf_trials counts every strategy/setting ever run on research data (14 so far).
+- Data sanity: a span is dropped if its median dollar volume is under $1M/day or a price passes $1M (caught EP, AIT
+  1996-99 and PARA: another company's or garbage prices). Reused tickers whose new owner has older history (e.g. "MD"
+  1996-97 = McDonnell Douglas, Yahoo's MD = another company) still slip through.
+- Coverage of each year's members with usable prices: 36% (1996), 48% (2002), 58% (2008), 71% (2015). Earnings dates:
+  54,989 releases for 677 companies (22,011 in the research view).
 
 ## Status / next steps
 - 2026-12-04: Part 1 done. 32 tests pass. Data for 40 tickers cached; ma_cross/dip_buy backtests run on 1h and 1d.
@@ -257,7 +300,19 @@ Evolution (Part 2)
   validation: in market 51%, 16% invested on average; per $ invested +11.5% vs B&H +14.6%; return/maxDD +0.50 vs
   B&H +0.96. Wider stop than the v2 champion (3.0% vs 1.4%): the cap stopped rewarding tight stops. v2 and v3
   fitness numbers aren't comparable.
-- Next: (1) overnight v3 batches with the wider ranges: `python -m supertrader evolve --seeds 10 --population 1000
+- 2026-12-06: portfolio research phase built (pfdata/portfolio/pfresearch, `pf-download`, `pf-research`,
+  `pf-final-test`); risk rules for portfolios approved (see portfolio.py). 88 tests pass. 1,210 past-member tickers:
+  750 with Yahoo data. Walk-forward 2002-2015 (drift 2010-2015), research years only, per $1,000 a year, after tax:
+  momentum (12-1, top 10, monthly) +$385 total vs equal weight +$810 and SPY +$526, Sharpe 0.25 (EW 0.47), beat EW
+  5/14 years, 2008 -46.6% (EW -35.0%); costs $48/yr; before costs ~+$1,446 vs EW ~+$1,397 (a tie sunk by costs).
+  Reversal (1 week, 10 losers, weekly) -$2,734, Sharpe -0.63; costs ~$400/yr (~1,000 trades/yr) wipe out a gross
+  ~+$2,917 (partly survivorship-flattered); 2008 -20.4%. Drift (top 10% reactions, hold 60 days) +$224 vs EW +$528,
+  Sharpe 0.37 (EW 0.78), behind even before costs. Nearby settings and the walk-forward pick didn't change the picture.
+  Luck bar: 0.61 Sharpe (14 combinations, 14 years), 0.94 for drift (6 years). NONE clears it, on raw Sharpe or on the
+  edge over equal weight. No pf-final-test run: peek count still 1 (the user's consensus-A final-test of 2026-12-06).
+- Next: (0) portfolio phase: no strategy earned a peek. Options: a cheaper-to-trade variant (e.g. momentum with a
+  turnover buffer: only replace a holding when it falls well out of the top k) counts as a new trial; or accept that
+  equal-weight buy & hold of the universe is the bar to beat. (1) overnight v3 batches with the wider ranges: `python -m supertrader evolve --seeds 10 --population 1000
   --hours 4 --workers 8 && python -m supertrader evolve --seeds 10 --population 1000 --hours 4 --bars daily
   --workers 8`. (2) Only if a batch's verdict is "agree", `final-test` one bot from it (a champion, or
   `--consensus <letter>`; one peek). (3) Part 3 (NEAT).

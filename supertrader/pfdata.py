@@ -8,7 +8,9 @@ hindsight, the biggest part of survivorship bias. What's still missing: companie
 
 Ticker reuse: an old ticker can now belong to a different company (e.g. AAL meant two companies). A membership
 span only counts if the downloaded prices already exist when the span starts (within a month). If they start
-later, the data probably belongs to someone else, and that span is dropped.
+later, the data probably belongs to someone else, and that span is dropped. A span is also dropped if the stock's
+median dollar volume during it is under $1M a day or its price ever passes $1M (Yahoo garbage, or a small company's
+prices under a giant's old ticker: found 2026-12-06 for EP, AIT 1996-99 and PARA).
 
 Earnings dates come from SEC EDGAR: the acceptance time of each 8-K that reports "Item 2.02 Results of Operations
 and Financial Condition" (the earnings press release). Item 2.02 exists since August 2004, so earnings data starts
@@ -36,6 +38,7 @@ SEC_TICKERS = "https://www.sec.gov/files/company_tickers.json"
 SEC_SUBMISSIONS = "https://data.sec.gov/submissions/"
 SEC_PAUSE = 0.15            # SEC allows 10 requests/second; we stay well under
 REUSE_DAYS = 31             # a span's prices must exist within this many days of its start (see the top)
+MIN_ADV, MAX_PRICE = 1e6, 1e6   # sanity: S&P 500 members trade far more than $1M a day and never cost $1M a share
 
 
 # ---- membership ---------------------------------------------------------------------------------------------
@@ -104,7 +107,7 @@ def build_panel(pf=PF):
         a = (d["close"] * d["volume"]).rolling(20).mean().shift(1)     # on the stock's own days, like data.load
         d = d.reindex(cal)
         o[:, j], c[:, j], adv[:, j] = d["open"].to_numpy(), d["close"].to_numpy(), a.reindex(cal).to_numpy()
-    np.savez(os.path.join(pf, "panel.npz"), dates=np.array(cal.strftime("%Y-%m-%d")), tickers=np.array(names),
+    np.savez(os.path.join(pf, "panel.npz"), dates=np.array(cal.strftime("%Y-%m-%d"), dtype=str), tickers=np.array(names, dtype=str),
              open=o, close=c, adv=adv)
 
 
@@ -114,13 +117,14 @@ def load_panel(pf=PF):
     with np.load(os.path.join(pf, "panel.npz")) as z:
         p = {k: z[k] for k in z.files}
     p["dates"], p["tickers"] = p["dates"].astype(str), p["tickers"].astype(str)
-    p["member"], p["coverage"] = membership_matrix(p["dates"], p["tickers"], p["close"], spans(pf))
+    p["member"], p["coverage"] = membership_matrix(p["dates"], p["tickers"], p["close"], spans(pf), p["adv"])
     return p
 
 
-def membership_matrix(dates, tickers, close, sp):
+def membership_matrix(dates, tickers, close, sp, adv=None):
     """(member matrix, {year: (members with data, all members)}). A span counts only if the ticker has prices
-    within REUSE_DAYS of the span's start; it stops when the prices stop (delisting)."""
+    within REUSE_DAYS of the span's start and passes the sanity check (MIN_ADV, MAX_PRICE); it stops when the
+    prices stop (delisting)."""
     member = np.zeros(close.shape, dtype=bool)
     col = {t: j for j, t in enumerate(tickers)}
     dd = dates.astype("datetime64[D]")
@@ -137,10 +141,20 @@ def membership_matrix(dates, tickers, close, sp):
                 total.setdefault(int(y), [0, 0])[1] += 1       # one member-year, data or not
             if first is None or first > np.datetime64(s) + np.timedelta64(REUSE_DAYS, "D"):
                 continue
+            if not sane(close[a:b, j], None if adv is None else adv[a:b, j]):
+                continue
             member[a:b, j] = has[a:b]
             for y in set(years[a:b][has[a:b]]):
                 total[int(y)][0] += 1
     return member, {y: tuple(v) for y, v in sorted(total.items())}
+
+
+def sane(close, adv):
+    """False for prices that can't be an S&P 500 member's: over MAX_PRICE, or median dollar volume under MIN_ADV."""
+    if np.nanmax(close, initial=0) > MAX_PRICE:
+        return False
+    a = adv[np.isfinite(adv)] if adv is not None else np.zeros(0)
+    return not len(a) or float(np.median(a)) >= MIN_ADV
 
 
 # ---- earnings dates (SEC EDGAR) -----------------------------------------------------------------------------

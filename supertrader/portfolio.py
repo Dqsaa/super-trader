@@ -203,7 +203,8 @@ def backtest(P, strat, a, b, cfg, rails, scale=1.0, max_pct=None):
     fees, frac = cfg["fees"], cfg["account"]["fractional_shares"]
     settle, tax = cfg["account"]["cash_settlement"], cfg["account"]["tax_rate"]
     budget = rails["budget"] * scale
-    min_order, max_order = rails["min_order_usd"] * scale, rails["max_order_usd"] * scale
+    # The $5 minimum order is NOT scaled: a 100x benchmark stands for a fund, whose $225 slices must still trade.
+    min_order, max_order = rails["min_order_usd"], rails["max_order_usd"] * scale
     keep_cash = rails["cash_buffer_pct"] / 100
     qty = np.zeros(c.shape[1])
     px = np.where(np.isfinite(c[a - 1]), c[a - 1], np.nan)        # last known price of each column

@@ -204,3 +204,19 @@ def test_week_ends_start_with_the_close_before_the_window():
     P = panel(days=40)
     d = week_ends(P, 10, 30)
     assert d[0] == 9 and all(pd.Timestamp(P["dates"][t]).day_of_week == 4 for t in d[1:])   # Fridays (no holidays)
+
+
+def test_spans_with_impossible_prices_or_tiny_volume_are_dropped():
+    assert pfdata.sane(np.full(10, 50.0), np.full(10, 5e7))
+    assert not pfdata.sane(np.full(10, 8e7), np.full(10, 5e7))             # an $80-million share price (Yahoo garbage)
+    assert not pfdata.sane(np.full(10, 6.0), np.full(10, 2e4))             # $20k a day: not an S&P 500 company
+    dates = np.array(pd.bdate_range("1996-01-02", periods=50).strftime("%Y-%m-%d"))
+    close, adv = np.full((50, 1), 6.0), np.full((50, 1), 2e4)
+    member, _ = pfdata.membership_matrix(dates, np.array(["EP"]), close, {"EP": [("1996-01-02", None)]}, adv)
+    assert not member.any()
+
+
+def test_equal_weight_benchmark_invests_in_hundreds_of_stocks():
+    P = panel(days=300, m=400, flat=True)
+    ew = backtest(P, BuyHold(False), 100, 200, CFG, rails(), scale=100)
+    assert 0.88 < ew["invested"] < 0.91 and ew["trades"] == 2 * 400       # every stock bought once, sold at the end

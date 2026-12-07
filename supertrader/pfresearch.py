@@ -209,7 +209,8 @@ def strategy_block(name, st, bench, budget, n_trials):
     if 2008 in res:
         m, w, s_, e = res[2008], st["wf"].get(2008), bench["spy"][2008], bench["ew"][2008]
         f = lambda x: f"{usd(x['after_tax'] * budget)} ({pct(x['after_tax'])}, max drawdown {x['max_dd']:.0%})"
-        L.append(f"\n2008 (the financial crisis): textbook {f(m)}"
+        note = "" if 2008 in years else f" (a decision year, before its first test year {years[0]}: for reference)"
+        L.append(f"\n2008 (the financial crisis){note}: textbook {f(m)}"
                  + (f"; walk-forward {f(w)}" if w else "") + f"; SPY {f(s_)}; equal weight {f(e)}.")
     L.append(f"\nNEARBY SETTINGS (same {len(years)} windows; small sensitivity check, not a search):")
     L += summary_rows([("textbook" if i == 0 else label({k: v for k, v in v_.items() if tb.get(k) != v}),
@@ -223,7 +224,10 @@ def strategy_block(name, st, bench, budget, n_trials):
     return L, {"sharpe": tb_sum["sharpe"], "excess_ew": tb_sum["excess_ew"], "excess_spy": tb_sum["excess_spy"],
                "bar": bar, "years": len(years), "usd_after": tb_sum["usd_after"],
                "ew_usd_after": rows[3][1]["usd_after"], "spy_usd_after": rows[2][1]["usd_after"],
-               "beat_ew": tb_sum["beat_ew"], "beat_spy": tb_sum["beat_spy"]}
+               "beat_ew": tb_sum["beat_ew"], "beat_spy": tb_sum["beat_spy"],
+               "costs_total": tb_sum["costs"] * len(years), "ew_costs_total": rows[3][1]["costs"] * len(years),
+               "gross": tb_sum["usd_before"] + tb_sum["costs"] * len(years),
+               "ew_gross": rows[3][1]["usd_before"] + rows[3][1]["costs"] * len(years)}
 
 
 def coverage_text(cov, years):
@@ -268,10 +272,12 @@ def research_text(out, R, cov, cfg, rails, pfc, n_trials, held_count):
     for name, v in verdicts.items():
         clears = v["excess_ew"] >= v["bar"]
         L.append(f"  {name:9} Sharpe {v['sharpe']:.2f}, vs equal weight {v['excess_ew']:+.2f}, luck bar {v['bar']:.2f} "
-                 f"({v['years']} years): {'CLEARS the bar' if clears else 'does not clear the bar'}"
-                 f" on its edge over equal weight{'' if clears else ''}. ${v['usd_after']:,.0f} after tax vs equal "
-                 f"weight ${v['ew_usd_after']:,.0f} and SPY ${v['spy_usd_after']:,.0f}; beat equal weight in "
-                 f"{v['beat_ew']}/{v['years']} years.")
+                 f"({v['years']} years): {'CLEARS the bar' if clears else 'does not clear the bar'} on its edge over "
+                 f"equal weight.\n{'':12}{usd(v['usd_after'])} after tax in total vs equal weight {usd(v['ew_usd_after'])} "
+                 f"and SPY {usd(v['spy_usd_after'])}; beat equal weight in {v['beat_ew']}/{v['years']} years.\n"
+                 f"{'':12}Costs ${v['costs_total']:,.0f} in total (equal weight ${v['ew_costs_total']:,.0f}). Before costs "
+                 f"and tax it would have made about {usd(v['gross'])} (equal weight {usd(v['ew_gross'])}): "
+                 + ("costs are what sink it." if v["gross"] > v["ew_gross"] else "it trails even before costs."))
     return "\n".join(L), verdicts
 
 

@@ -1,5 +1,5 @@
 """Command line:  python -m supertrader download | backtest | bench | evolve | resume | show-champion | sensitivity |
-compare | final-test | pf-download | pf-research | pf-robustness | pf-final-test | trend-download | trend | trend-final-test (add -h to any for help)."""
+compare | final-test | pf-download | pf-research | pf-robustness | pf-final-test | trend-download | trend | trend-final-test | insider-download | insider (add -h to any for help)."""
 import argparse
 import datetime
 import json
@@ -756,6 +756,34 @@ def cmd_pf_final_test(a, sim):
         fh.write(text + "\n")
     print(f"{text}\n\nLogged as peek #{total + 1} in {tradelog.DB} (table evo_final_tests); saved in {path}.")
 
+def cmd_insider_download(a, sim):
+    """SEC's quarterly insider-transaction data sets for the research years (cached; ~40 files, ~0.5 GB)."""
+    from . import insider
+    paths = insider.download(sim["insider"], pfdata.user_agent())
+    f = insider.load_filings(sim["insider"])
+    print(f"{len(paths)} quarterly files cached; {len(f):,} qualifying officer/director purchase filings "
+          f"({f['date'].min()}..{f['date'].max()}).")
+
+
+def cmd_insider(a, sim):
+    """The pre-registered insider-buying experiment on the research years. Prints and saves the report."""
+    from . import insider
+    pfc, rails = sim["portfolio"], load_rails(sim["rails_pct_of_budget"])
+    P, R, held = pfresearch.load(pfc, sim)
+    del P, held                                            # research never keeps the full panel
+    sp = pfdata.spans()
+    hidden = set(pfdata.held_out(list(sp), sim["universe"]["holdout"], pfc["holdout_share"]))
+    filings = insider.load_filings(sim["insider"])
+    print(f"{len(filings):,} qualifying filings; running 4 trials + benchmarks at 1x and 2x honest costs...")
+    out = insider.run(R, filings, sp, hidden, sim, rails)
+    text, _ = insider.report(out, R, sp, hidden, sim, tradelog.count_trials(), tradelog.count_trials(kind="robustness"))
+    os.makedirs(RUNS, exist_ok=True)
+    path = os.path.join(RUNS, f"insider-{datetime.datetime.now():%Y%m%d-%H%M%S}.txt")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    print(f"{text}\n\nSaved in {path}.")
+
+
 def cmd_trend_final_test(a, sim):
     """The ONLY way to see the trend filter on the test period (10-month rule only). Logged as a peek."""
     from . import trend
@@ -871,10 +899,13 @@ def main(argv=None):
     sub.add_parser("trend-download", help="trend filter: T-bill rates from FRED for the cash-interest check")
     sub.add_parser("trend", help="trend filter: the pre-registered SPY 10-month rule on the research period")
     sub.add_parser("trend-final-test", help="trend filter: the 10-month rule on the test period (logged as a peek)")
+    sub.add_parser("insider-download", help="insider buying: SEC quarterly Form 4 data sets for the research years")
+    sub.add_parser("insider", help="insider buying: the pre-registered experiment on 2006-2015 (research only)")
 
     a = p.parse_args(argv)
     {"download": cmd_download, "backtest": cmd_backtest, "bench": cmd_bench, "evolve": cmd_evolve,
      "resume": cmd_resume, "show-champion": cmd_show_champion, "sensitivity": cmd_sensitivity, "compare": cmd_compare,
      "final-test": cmd_final_test, "pf-download": cmd_pf_download, "pf-research": cmd_pf_research, "pf-robustness": cmd_pf_robustness,
      "pf-final-test": cmd_pf_final_test, "trend-download": cmd_trend_download, "trend": cmd_trend,
-     "trend-final-test": cmd_trend_final_test}[a.cmd](a, load_sim())
+     "trend-final-test": cmd_trend_final_test,
+     "insider-download": cmd_insider_download, "insider": cmd_insider}[a.cmd](a, load_sim())

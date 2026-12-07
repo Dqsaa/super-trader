@@ -142,3 +142,52 @@ def test_run_records_three_strategy_trials_and_rejects_data_past_the_research_ye
     S2["dates"][-1] = "2001-01-02"                                 # a day past last_year must not be there
     with pytest.raises(ValueError):
         trend.run(S2, sim, rails(), None, record=lambda *x, **k: None)
+
+
+def final_sim(test_start="2019-06-03"):
+    return {**CFG, "portfolio": {"test_start": test_start},
+            "rails_pct_of_budget": {},
+            "trend": {"textbook_months": 10, "tbill_series": "DTB3",
+                      "criteria": {"dd_cut": 0.3, "sharpe_slack": 0.05},
+                      "final_test": {"cost_pct": 0.03, "bear": ["2021-12-31", "2022-12-30"],
+                                     "covid": ["2020-02-19", "2020-03-23"], "covid_rebound_end": "2020-12-31"}}}
+
+
+def spy_series(seed=5):
+    d = days(1700, "2017-01-02")
+    c = 100 * np.exp(np.cumsum(np.random.default_rng(seed).normal(0.0003, 0.012, len(d))))
+    return {"dates": d, "open": c * 0.999, "close": c, "adv": np.full(len(d), 2e10)}
+
+
+def test_final_test_starts_at_the_test_start_in_the_last_month_end_position():
+    S, sim = spy_series(), final_sim()
+    out, a, b, start_in = trend.final_test(S, sim, rails(), np.full(len(S["dates"]), 2.0))
+    d = S["dates"]
+    assert d[a] == "2019-06-03" and d[a - 1] < "2019-06-03"
+    sig = trend.signals(d, S["close"], 10)
+    assert start_in == sig[max(t for t in sig if t < a)]           # the 2019-05-31 month-end signal
+    for k, m in out.items():
+        assert all(f[0] >= a for f in m["fills"])                  # nothing trades before the test start
+    f = out[("filter", "0%", False)]
+    assert (f["fills"][0][0] == a) == start_in                      # in at the first test open only if the signal said so
+    bh = out[("bh", "0%", True)]
+    assert bh["switches"] == 1 and bh["fills"][0][0] == a
+    assert set(out) == {(n, c, t) for n in ("filter", "bh") for c in ("0%", "T-bill") for t in (False, True)}
+
+
+def test_trend_final_test_is_logged_as_one_peek(monkeypatch, capsys, tmp_path):
+    from argparse import Namespace
+    from supertrader import cli
+    S, peeks = spy_series(), []
+    monkeypatch.setattr(cli, "RUNS", str(tmp_path))
+    monkeypatch.setattr(cli, "load_rails", lambda pct: rails())
+    monkeypatch.setattr(trend, "load_spy", lambda tc, full=False: S if full else None)
+    monkeypatch.setattr(trend, "tbill_rates", lambda dates, series: np.full(len(dates), 2.0))
+    monkeypatch.setattr(cli.tradelog, "count_final_tests", lambda run_id, db=None: (len(peeks) + 1, 0))
+    monkeypatch.setattr(cli.tradelog, "log_final_test", lambda *a: peeks.append(a))
+    cli.cmd_trend_final_test(Namespace(), final_sim())
+    out = capsys.readouterr().out
+    assert len(peeks) == 1 and peeks[0][0] == "trend-months=10"
+    for words in ("peek #2 in total", "VERDICT", "2022 bear market", "MARCH 2020", "no taxes", "T-bill", "whipsaws"):
+        assert words in out
+    assert out.count("PASS") + out.count("FAIL") >= 4 * 3          # 4 criteria x (main, T-bill, no tax)

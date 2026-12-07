@@ -62,10 +62,11 @@ def download_tbill(series, path=None):
     return path, df
 
 
-def load_spy(tc):
-    """SPY daily bars up to the end of last_year only (the rest is dropped right after reading)."""
+def load_spy(tc, full=False):
+    """SPY daily bars up to the end of last_year only (the rest is dropped right after reading).
+    full=True (final test only): every cached day, test period included."""
     b = data.load(tc["ticker"], "1d")
-    keep = b["time"] < f"{tc['last_year'] + 1}-01-01"
+    keep = np.ones(len(b["time"]), dtype=bool) if full else b["time"] < f"{tc['last_year'] + 1}-01-01"
     return {"dates": b["time"][keep], "open": b["open"][keep], "close": b["close"][keep], "adv": b["adv"][keep]}
 
 
@@ -191,28 +192,52 @@ def metrics(r, dates, a, b, budget):
             "daily": np.diff(cv) / cv[:-1]}
 
 
-def span(curve, dates, a, y1, y2):
-    """Return and max drawdown of an account curve from the last close of y1-1 to the last close of y2."""
-    years = np.array([int(d[:4]) for d in dates])
-    t0, t1 = int(np.searchsorted(years, y1)) - 1, int(np.searchsorted(years, y2 + 1)) - 1
+def span_dates(curve, dates, a, d0, d1):
+    """Return and max drawdown of an account curve from the close of the last day <= d0 to that of the last day <= d1."""
+    t0 = int(np.searchsorted(dates, d0, side="right")) - 1
+    t1 = int(np.searchsorted(dates, d1, side="right")) - 1
     seg = curve[1 + t0 - a: 2 + t1 - a] if t0 >= a - 1 else None
     if seg is None or len(seg) < 2:
-        raise ValueError(f"span {y1}-{y2} is outside the run")
+        raise ValueError(f"span {d0}..{d1} is outside the run")
     peak = np.maximum.accumulate(seg)
     return {"ret": float(seg[-1] / seg[0] - 1), "max_dd": float(np.max((peak - seg) / peak))}
 
 
-def criteria(f, bh, f_spans, bh_spans, tc):
-    """The four pre-registered tests. f/bh = metrics of the before-tax run with after-tax cagr in 'cagr_after'."""
-    cr = tc["criteria"]
+def span(curve, dates, a, y1, y2):
+    """span_dates from the last close of year y1-1 to the last close of year y2."""
+    return span_dates(curve, dates, a, f"{y1 - 1}-12-31", f"{y2}-12-31")
+
+
+def core_criteria(f, bh, cr, taxed=True):
+    """Pre-registered criteria 1-3 (research and final test). f/bh = metrics of the before-tax run, with the
+    annualized return the criterion uses (after tax, or before tax for the no-tax version) in 'cagr_after'."""
     ratio = lambda m: m["cagr_after"] / m["max_dd"] if m["max_dd"] > 0 else math.inf
-    rows = [("Max drawdown at least 30% smaller",
+    return [("Max drawdown at least 30% smaller",
              f"{f['max_dd']:.1%} vs {bh['max_dd']:.1%} (needs <= {(1 - cr['dd_cut']) * bh['max_dd']:.1%})",
              f["max_dd"] <= (1 - cr["dd_cut"]) * bh["max_dd"]),
-            ("Return / max drawdown better (annualized, after tax)",
+            (f"Return / max drawdown better (annualized, {'after' if taxed else 'no'} tax)",
              f"{ratio(f):.3f} vs {ratio(bh):.3f}", ratio(f) > ratio(bh)),
             (f"Sharpe no more than {cr['sharpe_slack']} lower",
              f"{f['sharpe']:.3f} vs {bh['sharpe']:.3f}", f["sharpe"] >= bh["sharpe"] - cr["sharpe_slack"])]
+
+
+def table(entries):
+    """Aligned result rows. entries = [(label, before-tax metrics, after-tax metrics)]."""
+    rows = [("", "after tax", "before tax", "max DD", "CAGR/DD", "total/DD", "Sharpe", "invested", "switches",
+             "whipsaws", "costs", "taxes")]
+    for label, bt, at in entries:
+        rows.append((label, f"${at['final']:,.0f} ({at['ret']:+.0%})", f"${bt['final']:,.0f} ({bt['ret']:+.0%})",
+                     f"{bt['max_dd']:.1%}", f"{at['cagr'] / bt['max_dd']:.3f}", f"{at['ret'] / bt['max_dd']:.2f}",
+                     f"{bt['sharpe']:.3f}", f"{bt['invested']:.0%}", str(bt["switches"]), str(bt["whipsaws"]),
+                     f"${at['costs']:,.0f}", f"${at['taxes']:,.0f}"))
+    w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    return ["  " + "  ".join(x.rjust(w[i]) if i else x.ljust(w[i]) for i, x in enumerate(r)) for r in rows]
+
+
+def criteria(f, bh, f_spans, bh_spans, tc):
+    """The four pre-registered research tests. f/bh = metrics of the before-tax run with after-tax cagr in 'cagr_after'."""
+    cr = tc["criteria"]
+    rows = core_criteria(f, bh, cr)
     ok, why = True, []
     for name in cr["crashes"]:
         a_, b_ = f_spans[name], bh_spans[name]
@@ -275,24 +300,15 @@ def report(out, a, b, S, sim, n_trials, n_robust):
          "Rule: at each month-end close, SPY above its N-month average (of month-end closes) -> hold SPY (90% of the "
          "account), else cash. Fills at the next open.", ""]
 
-    def table(cost, cash):
-        rows = [("", "after tax", "before tax", "max DD", "CAGR/DD", "total/DD", "Sharpe", "invested", "switches",
-                 "whipsaws", "costs", "taxes")]
-        for m in months + ["bh"]:
-            bt, at = out[(m, cost, cash, False)], out[(m, cost, cash, True)]
-            rows.append((f"{m}-month filter" if m != "bh" else "SPY buy & hold",
-                         f"${at['final']:,.0f} ({at['ret']:+.0%})", f"${bt['final']:,.0f} ({bt['ret']:+.0%})",
-                         f"{bt['max_dd']:.1%}", f"{at['cagr'] / bt['max_dd']:.3f}", f"{at['ret'] / bt['max_dd']:.2f}",
-                         f"{bt['sharpe']:.3f}", f"{bt['invested']:.0%}", str(bt["switches"]), str(bt["whipsaws"]),
-                         f"${at['costs']:,.0f}", f"${at['taxes']:,.0f}"))
-        w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
-        return ["  " + "  ".join(x.rjust(w[i]) if i else x.ljust(w[i]) for i, x in enumerate(r)) for r in rows]
+    def table_(cost, cash):
+        return table([(f"{m}-month filter" if m != "bh" else "SPY buy & hold", out[(m, cost, cash, False)],
+                       out[(m, cost, cash, True)]) for m in months + ["bh"]])
 
     L += ["1) MAIN RESULT (honest costs by era, cash earns 0%, 25% tax at each sale with a gain)",
           "   'after tax' = account value at the end after every tax paid; max DD, Sharpe and invested come from the "
           "before-tax run;",
           "   CAGR/DD = annualized after-tax return / max DD (the pre-registered measure); total/DD for information."]
-    L += table("honest", "0%")
+    L += table_("honest", "0%")
     bh = out[("bh", "honest", "0%", False)]
     L += ["", "2) BY PERIOD (main assumptions, before tax; each period from the previous year's last close)"]
     hdr = ["   period          " + "".join(f"{(str(m) + '-month' if m != 'bh' else 'buy & hold'):>24}"
@@ -340,8 +356,8 @@ def report(out, a, b, S, sim, n_trials, n_robust):
                          + f"   after tax ${out[(m, cost, cash, True)]['final']:,.0f} vs buy & hold "
                            f"${out[('bh', cost, cash, True)]['final']:,.0f}; max DD {f_['max_dd']:.1%} vs {b_['max_dd']:.1%}")
     if has_tbill:
-        L += ["", "   With cash at the T-bill rate (main costs):"] + table("honest", "T-bill")
-    L += ["", "   With the old harsh cost model (cash 0%):"] + table("harsh", "0%")
+        L += ["", "   With cash at the T-bill rate (main costs):"] + table_("honest", "T-bill")
+    L += ["", "   With the old harsh cost model (cash 0%):"] + table_("harsh", "0%")
 
     bar = luck_bar(n_trials, years)
     excess = sharpe([out[(m0, "honest", "0%", False)]["daily"] - bh["daily"]])
@@ -358,3 +374,106 @@ def report(out, a, b, S, sim, n_trials, n_robust):
           "year; this flatters buy & hold, which holds SPY more of the time). Taxes are paid at the moment of each "
           "sale (in reality next April). One period, two big crashes: a small sample for crash protection."]
     return "\n".join(L), {"passed": passed, "criteria": main, "checks": checks, "luck_bar": bar}
+
+
+# ---- the final test (the only place the test period is used; logged as a peek by the CLI) --------------------
+def final_test(S, sim, rails, rate=None):
+    """The pre-registered final test ("Final test" in docs/trend-filter-preregistration.md): the textbook rule only,
+    from portfolio.test_start to the last day of S = load_spy(tc, full=True). Returns (out, a, b, held_at)."""
+    tc, ft, tax = sim["trend"], sim["trend"]["final_test"], sim["account"]["tax_rate"]
+    d, o, c = S["dates"], S["open"], S["close"]
+    a, b = int(np.searchsorted(d, sim["portfolio"]["test_start"])), len(d)
+    if a < 1 or b - a < 2:
+        raise ValueError("no test-period data")
+    sig = signals(d, c, tc["textbook_months"])
+    before = [t for t in sig if t <= a - 1]
+    if not before:
+        raise ValueError("the moving average isn't warmed up before the test start")
+    hold = {t: v for t, v in sig.items() if t >= a}
+    hold[a - 1] = sig[max(before)]                     # start where the last month-end signal before the test says
+    slip = np.full(len(d), ft["cost_pct"] / 100)
+    out = {}
+    for name, h in (("filter", hold), ("bh", {a - 1: True})):
+        for cash, rt in (("0%", None), ("T-bill", rate)):
+            if cash == "T-bill" and rate is None:
+                continue
+            for taxed in (False, True):
+                r = simulate(d, o, c, slip, a, b, h, sim, rails, tax if taxed else 0.0, rt)
+                out[(name, cash, taxed)] = metrics(r, d, a, b, rails["budget"])
+    for k, m in out.items():
+        m["cagr_after"] = out[k[:2] + (True,)]["cagr"]
+    return out, a, b, sig[max(before)]
+
+
+def held_on(fills, t):
+    """True if the account holds SPY at the close of day t."""
+    return sum(f[1] for f in fills if f[0] <= t) > 1e-9
+
+
+def final_test_text(out, a, b, start_in, S, sim, peek_no, this_no):
+    """The final-test report. Returns (text, verdict, scores for the peek log)."""
+    tc, ft = sim["trend"], sim["trend"]["final_test"]
+    d, m0 = S["dates"], sim["trend"]["textbook_months"]
+    years = ndays(d[a - 1], d[b - 1]) / 365.25
+    f, bh = out[("filter", "0%", False)], out[("bh", "0%", False)]
+    L = [f"FINAL TEST (peek #{peek_no} in total, #{this_no} of this rule): SPY TREND FILTER, {m0}-month textbook rule",
+         f"TEST PERIOD {d[a]}..{d[b - 1]} ({years:.1f} years), one $1,000 account compounding. Criteria pre-registered "
+         "before this code existed (docs/trend-filter-preregistration.md, 'Final test').",
+         f"Start: the last month-end signal before the test ({d[max(t for t in range(a) if d[t][:7] != d[t + 1][:7])]}) "
+         f"said {'HOLD SPY' if start_in else 'CASH'}; first fills at the {d[a]} open. Cost {ft['cost_pct']}% per side.", "",
+         "1) RESULTS (max DD, Sharpe, invested from the before-tax run; 'after tax' = 25% tax at each sale with a gain)"]
+    L += ["   Cash earns 0% (main):"] + table([("10-month filter", f, out[("filter", "0%", True)]),
+                                               ("SPY buy & hold", bh, out[("bh", "0%", True)])])
+    if ("filter", "T-bill", True) in out:
+        L += ["   Cash earns the T-bill rate:"] + table(
+            [("10-month filter", out[("filter", "T-bill", False)], out[("filter", "T-bill", True)]),
+             ("SPY buy & hold", out[("bh", "T-bill", False)], out[("bh", "T-bill", True)])])
+
+    def bear(fm, bm):
+        fs, bs = (span_dates(m["curve"], d, a, *ft["bear"]) for m in (fm, bm))
+        return ("Helps in the 2022 bear market (smaller loss)",
+                f"{fs['ret']:+.1%} vs {bs['ret']:+.1%} (drawdown inside 2022 {fs['max_dd']:.1%} vs {bs['max_dd']:.1%})",
+                fs["ret"] > bs["ret"])
+
+    def crit(cash, taxed):
+        fm, bm = dict(out[("filter", cash, False)]), dict(out[("bh", cash, False)])
+        if not taxed:                                  # no-tax version: the before-tax return is the return
+            fm["cagr_after"], bm["cagr_after"] = fm["cagr"], bm["cagr"]
+        return core_criteria(fm, bm, tc["criteria"], taxed) + [bear(fm, bm)]
+
+    main = crit("0%", True)
+    passed = all(ok for *_, ok in main)
+    L += ["", "2) PRE-REGISTERED CRITERIA (main: cash 0%, 25% tax, vs SPY buy & hold with the same costs and taxes)"]
+    L += [f"   {'PASS' if ok else 'FAIL'}  {n}: {x}" for n, x, ok in main]
+    L += [f"   VERDICT: {'PASS' if passed else 'FAIL'} ({sum(ok for *_, ok in main)} of 4 criteria met)", "",
+          "3) THE SAME CRITERIA UNDER OTHER ASSUMPTIONS (reported, not the verdict)"]
+    variants = [("cash at the T-bill rate, 25% tax", "T-bill", True)] * (("filter", "T-bill", True) in out) + \
+               [("no taxes (tax-advantaged account), cash 0%", "0%", False)]
+    for label, cash, taxed in variants:
+        rows = crit(cash, taxed)
+        L.append(f"   {label}: {'PASS' if all(ok for *_, ok in rows) else 'FAIL'}")
+        L += [f"      {'PASS' if ok else 'FAIL'}  {n}: {x}" for n, x, ok in rows]
+    t0 = int(np.searchsorted(d, ft["covid"][0], side="right")) - 1
+    crash = {k: span_dates(out[(k, "0%", False)]["curve"], d, a, *ft["covid"]) for k in ("filter", "bh")}
+    reb = {k: span_dates(out[(k, "0%", False)]["curve"], d, a, ft["covid"][0], ft["covid_rebound_end"])
+           for k in ("filter", "bh")}
+    L += ["", "4) MARCH 2020 (COVID crash; reported, not a criterion: a monthly rule is expected to do badly)",
+          f"   On {d[t0]} the filter was {'IN SPY' if held_on(f['fills'], t0) else 'IN CASH'}.",
+          f"   Crash {ft['covid'][0]}..{ft['covid'][1]}: filter {crash['filter']['ret']:+.1%} (DD {crash['filter']['max_dd']:.1%})"
+          f" vs buy & hold {crash['bh']['ret']:+.1%} (DD {crash['bh']['max_dd']:.1%})",
+          f"   With the rebound {ft['covid'][0]}..{ft['covid_rebound_end']}: filter {reb['filter']['ret']:+.1%} vs buy & hold "
+          f"{reb['bh']['ret']:+.1%}",
+          "   Filter's trades in 2020: " + (", ".join(f"{d[x[0]]} {'buy' if x[1] > 0 else 'sell'} at {x[2]:.2f}"
+                                                     for x in f["fills"] if d[x[0]][:4] == "2020") or "none"),
+          "", "5) SWITCHES AND WHIPSAWS",
+          f"   {f['switches']} switches in {years:.1f} years; {f['whipsaws']} of {f['switches'] // 2} exits were whipsaws "
+          "(re-entered at a higher price).",
+          "   Every switch: " + ", ".join(f"{d[x[0]]} {'in' if x[1] > 0 else 'out'}" for i, x in enumerate(f["fills"])
+                                         if (i == 0 or (x[1] > 0) != (f["fills"][i - 1][1] > 0))   # a split buy = 1
+                                         and not (x[0] == b - 1 and x[1] < 0)), "",                 # window-end sale
+          "This is a single pre-registered rule, run once. Running it again is another peek, and changing anything "
+          "after seeing this turns the test period into training data."]
+    at = out[("filter", "0%", True)]
+    scores = {"test_fitness": f["sharpe"], "holdout_fitness": None, "test_after_tax": at["cagr"],
+              "holdout_after_tax": None}
+    return "\n".join(L), {"passed": passed, "criteria": main}, scores

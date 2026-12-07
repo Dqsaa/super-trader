@@ -1,5 +1,5 @@
 """Command line:  python -m supertrader download | backtest | bench | evolve | resume | show-champion | sensitivity |
-compare | final-test | pf-download | pf-research | pf-robustness | pf-final-test | trend-download | trend (add -h to any for help)."""
+compare | final-test | pf-download | pf-research | pf-robustness | pf-final-test | trend-download | trend | trend-final-test (add -h to any for help)."""
 import argparse
 import datetime
 import json
@@ -756,6 +756,29 @@ def cmd_pf_final_test(a, sim):
         fh.write(text + "\n")
     print(f"{text}\n\nLogged as peek #{total + 1} in {tradelog.DB} (table evo_final_tests); saved in {path}.")
 
+def cmd_trend_final_test(a, sim):
+    """The ONLY way to see the trend filter on the test period (10-month rule only). Logged as a peek."""
+    from . import trend
+    tc, rails = sim["trend"], load_rails(sim["rails_pct_of_budget"])
+    peek_id = f"trend-months={tc['textbook_months']}"
+    total, this = tradelog.count_final_tests(peek_id, tradelog.DB)
+    S = trend.load_spy(tc, full=True)
+    try:
+        rate = trend.tbill_rates(S["dates"], tc["tbill_series"])
+    except FileNotFoundError:
+        rate = None
+        print("No T-bill rates cached (python -m supertrader trend-download): skipping the T-bill version.")
+    out, i0, i1, start_in = trend.final_test(S, sim, rails, rate)
+    text, _, scores = trend.final_test_text(out, i0, i1, start_in, S, sim, total + 1, this + 1)
+    tradelog.log_final_test(peek_id, {"strategy": "trend", "params": {"months": tc["textbook_months"]}}, None,
+                            scores, text, tradelog.DB)
+    os.makedirs(RUNS, exist_ok=True)
+    path = os.path.join(RUNS, f"{peek_id}-final_test_{this + 1}.txt")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    print(f"{text}\n\nLogged as peek #{total + 1} in {tradelog.DB} (table evo_final_tests); saved in {path}.")
+
+
 def cmd_trend_download(a, sim):
     """The T-bill rates for the trend filter's cash-interest check (FRED, free, no key). SPY comes from `download`."""
     from . import trend
@@ -847,9 +870,11 @@ def main(argv=None):
     pf_.add_argument("--settings", default="", help="override textbook settings, e.g. k=20 (default: textbook)")
     sub.add_parser("trend-download", help="trend filter: T-bill rates from FRED for the cash-interest check")
     sub.add_parser("trend", help="trend filter: the pre-registered SPY 10-month rule on the research period")
+    sub.add_parser("trend-final-test", help="trend filter: the 10-month rule on the test period (logged as a peek)")
 
     a = p.parse_args(argv)
     {"download": cmd_download, "backtest": cmd_backtest, "bench": cmd_bench, "evolve": cmd_evolve,
      "resume": cmd_resume, "show-champion": cmd_show_champion, "sensitivity": cmd_sensitivity, "compare": cmd_compare,
      "final-test": cmd_final_test, "pf-download": cmd_pf_download, "pf-research": cmd_pf_research, "pf-robustness": cmd_pf_robustness,
-     "pf-final-test": cmd_pf_final_test, "trend-download": cmd_trend_download, "trend": cmd_trend}[a.cmd](a, load_sim())
+     "pf-final-test": cmd_pf_final_test, "trend-download": cmd_trend_download, "trend": cmd_trend,
+     "trend-final-test": cmd_trend_final_test}[a.cmd](a, load_sim())

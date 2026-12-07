@@ -57,6 +57,8 @@ Read this file first on any new machine: it is the project's memory.
 | `supertrader/pfrobust.py` | robustness checks: cost sensitivity (flat cost per side, honest-by-era levels, break-even vs equal weight) and the reversal survivorship stress test (missing index exits, delisting returns) |
 | `supertrader/trend.py` | SPY trend filter: month-end SMA signal, one compounding cash account (T+1, $4,000 order cap, tax at each sale with loss carryforward, optional T-bill interest), periods, whipsaws, the pre-registered criteria, report; FRED T-bill download (`data/cache/tbill_DTB3.csv`); `final_test` + `final_test_text` (the only code that loads SPY's test period) |
 | `docs/trend-filter-preregistration.md` | the trend filter's rule, 3 trials, four pass/fail criteria and assumptions, committed (161f5a6) before any code or result; "Final test" section (test-period criteria) committed (e7cf978) before the final-test code |
+| `README.md` | the public overview (for admissions readers, recruiters, programmers): summary, safeguards, results tables, lessons, limitations, how to run. Numbers only from existing results |
+| `docs/make_charts.py` | rebuilds `docs/evolution.png`, `docs/trend.png`, `docs/costs.png` from saved results (research data only; needs `requirements-docs.txt` = matplotlib, not needed by the system itself) |
 | `config/sim.json` | fees (with sources + date checked), slippage, settlement/tax/flat_by/fractional switches (with Alpaca's fractional rules), loss rails as % of budget, evolution settings, basket, holdout, train_frac; `portfolio` (incl. robustness costs) and `trend` (pre-registered) sections |
 | `data/runs/<run id>/` | one evolution run: `checkpoint.json`, `generations.csv`, `hall_of_fame.json`, `summary.txt` (train/val), `final_test_<n>.txt` (gitignored). A `--seeds` batch (or `compare`) also writes `data/runs/<batch>-seeds.txt` and `<batch>-consensus.json` (the consensus bots `final-test --consensus` reads) |
 | `data/runs/portfolio-research-<time>.txt` | each `pf-research` report (gitignored); `portfolio-<strategy>-<settings>-final_test_<n>.txt` for portfolio peeks; `portfolio-robustness-<time>.txt`; `trend-filter-<time>.txt`; `trend-months=10-final_test_<n>.txt` (trend peeks) |
@@ -379,6 +381,13 @@ Trend filter (2026-12-06)
   2026...). March 2020 went better than expected (out at the 2020-03-02 open after February's drop: -10.8% vs -31.6%
   from the 2020-02-19 peak) but the June re-entry at a higher price missed part of the rebound. Verdict: the research
   pass didn't hold after the rule was published; don't trade it, and don't tweak it on these results.
+- 2026-12-05 (night, recorded 2026-12-07 from the saved seeds reports): v3 batches with the wider ranges, 10 seeds x
+  1000 bots each. Hourly (624,532 bots): 10/10 dip_buy, validation +$13..+$25 after tax vs B&H +$132, verdict "split"
+  (cluster A = seeds 44/49/47/42); its consensus bot A was final-tested = peek #1 (test +0.050R / +$1.11, holdout
+  -0.185R / -$58.96). Daily: 10/10 dip_buy with lookback 5, 98% in market but 8% invested, validation +$54..+$69 vs
+  B&H +$1,137, "split"; not final-tested.
+- 2026-12-07: README.md + 3 charts (docs/make_charts.py; matplotlib in requirements-docs.txt). Nothing re-run on hidden
+  data: peek count still 2, pf_trials still 17 strategy / 39 robustness. 103 tests pass.
 - Next: (0) portfolio phase: no strategy earned a peek (robustness checks agree). Options: a cheaper-to-trade variant (e.g. momentum with a
   turnover buffer: only replace a holding when it falls well out of the top k) counts as a new trial; or accept that
   equal-weight buy & hold of the universe is the bar to beat. (1) overnight v3 batches with the wider ranges: `python -m supertrader evolve --seeds 10 --population 1000

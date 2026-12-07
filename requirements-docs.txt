@@ -1,0 +1,2 @@
+# Only for docs/make_charts.py (README charts); the trading system itself doesn't need it.
+matplotlib

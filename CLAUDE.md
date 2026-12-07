@@ -66,7 +66,8 @@ Read this file first on any new machine: it is the project's memory.
 | `config/sim.json` | fees (with sources + date checked), slippage, settlement/tax/flat_by/fractional switches (with Alpaca's fractional rules), loss rails as % of budget, evolution settings, basket, holdout, train_frac; `portfolio` (incl. robustness costs) and `trend` (pre-registered) sections |
 | `data/runs/<run id>/` | one evolution run: `checkpoint.json`, `generations.csv`, `hall_of_fame.json`, `summary.txt` (train/val), `final_test_<n>.txt` (gitignored). A `--seeds` batch (or `compare`) also writes `data/runs/<batch>-seeds.txt` and `<batch>-consensus.json` (the consensus bots `final-test --consensus` reads) |
 | `data/runs/portfolio-research-<time>.txt` | each `pf-research` report (gitignored); `portfolio-<strategy>-<settings>-final_test_<n>.txt` for portfolio peeks; `portfolio-robustness-<time>.txt`; `trend-filter-<time>.txt`; `trend-months=10-final_test_<n>.txt` (trend peeks); `insider-<time>.txt` |
-| `trader/config.json` | the user's risk rails (gitignored; recreate with `/trader-setup` on each machine) |
+| `trader/config.json` | the user's risk rails (gitignored; recreate with `/trader-setup` on each machine, or copy `trader/config.example.json`, which is committed and has no personal data) |
+| `LICENSE`, `THIRD_PARTY_NOTICES.md` | MIT for this repo; the day-trader-skill pack's MIT notice (logic ported into data.py/rails.py) and the data sources' terms (none of their data is committed) |
 | `tests/` | cost math, lookahead, rails, gap fills, same-bar worst case, take-profit off, settlement, fractional shares, trade log; evolution (gene ranges, reproducibility, no test/holdout leak, train-only fitness, resume, Ctrl+C, old checkpoints); agreement (clusters, outliers, consensus, nudges, report uses training data only); fitness v3 (R cap, penalty, window scaling, v2 still loads, no mixing); exposure + B&H drawdown; backtest hides test/holdout unless `--peek` (logged); final-test of a consensus bot; portfolio (no lookahead, fills at next open, rebalance diffs + 20% cap + $5 minimum, T+1, costs on flat prices, benchmark fairness, delisting, research never sees test/held-out data, walk-forward pick uses the past, peek logged, EDGAR parsing, ticker-reuse rule, held-out rule); trend filter (month-end rule never looks ahead, next-open fills, tax only at the end for B&H and at each gain for the filter with loss carryforward, cash interest uses yesterday's rate and is taxed, order cap + T+1, whipsaws, criteria, 3 trials recorded, no data past the research years; final test starts at the test start in the last month-end position, never trades before it, logged as one peek); insider (transaction code / owner / size / form filtering, filings used two trading days later, point-in-time ticker mapping with CIK check, missing vs hidden, cluster rule, fixed slots, per-sale tax in the engine, 4 trials recorded, stress counting) |
 
 ## How to run
@@ -417,6 +418,11 @@ Insider buying (2026-12-07)
   53.2%; 2008 -43.9% vs -35.7%. FAIL on all 5 criteria. Sensitivity (information only): hold 63 days $2,313 (beats
   equal weight on money but fails Sharpe/luck, years and concentration), hold 252 days $1,753, cluster 2+ $1,435.
   Survivorship stress (corrected, harsh): edge -$1,030 at -30%, -$780 at -100%. Peek count still 2.
+- 2026-12-07: public-release prep. README adds the insider experiment, Credits and License; LICENSE (MIT) and
+  THIRD_PARTY_NOTICES.md added; `trader/config.example.json` committed and the missing-config message points to it.
+  Audit of all files in every commit: no email, name, secret, absolute path, data cache, SQLite file or
+  trader/config.json was ever committed; largest file is a 100 KB chart. All commits' author email is the user's
+  personal Gmail (decision on noreply email / history rewrite left to the user). Fresh clone + venv + pytest: 111 pass.
 - Next: (0) portfolio phase: no strategy earned a peek (robustness checks agree). Options: a cheaper-to-trade variant (e.g. momentum with a
   turnover buffer: only replace a holding when it falls well out of the top k) counts as a new trial; or accept that
   equal-weight buy & hold of the universe is the bar to beat. (1) overnight v3 batches with the wider ranges: `python -m supertrader evolve --seeds 10 --population 1000

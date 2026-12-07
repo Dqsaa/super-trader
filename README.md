@@ -11,7 +11,8 @@ results existed. The hidden test data can only be opened through a command that 
 
 **The main finding: across every experiment, simple buy & hold beat trading once costs were honest and the testing
 was strict.** One strategy (a trend filter) passed its pre-registered rules on 1994-2015, then failed all four on
-2016-2026.
+2016-2026. Buying after company insiders buy (a well-known effect in the research) failed all five of its
+pre-registered criteria on the research years alone.
 
 Paper money only. Nothing here places real orders.
 
@@ -20,6 +21,7 @@ Paper money only. Nothing here places real orders.
 | Evolved single-stock bots (hourly, 624,532 bots scored) | Validation +0.46R per trade | **No.** Test +0.05R, held-out stocks −0.19R; $1 vs buy & hold's $132 per $1,000 |
 | Momentum, reversal, earnings drift (past S&P 500 members) | Reversal: +$1,850 vs equal weight with zero costs | **No.** None cleared the luck bar; reversal's edge is gone by 0.14% cost per side |
 | SPY 10-month trend filter | All 4 pre-registered criteria passed (1994-2015) | **No.** All 4 failed on 2016-2026 |
+| Insider buying (SEC Form 4, past S&P 500 members) | Research reports insiders' own purchases predict returns | **No.** Failed all 5 pre-registered criteria on 2006-2015 itself; never earned a final test |
 
 ![The trend filter passed on 1994-2015, then failed on 2016-2026](docs/trend.png)
 
@@ -34,7 +36,9 @@ Paper money only. Nothing here places real orders.
 6. [Limitations](#limitations)
 7. [How to run it](#how-to-run-it)
 8. [Status and next steps](#status-and-next-steps)
-9. [Disclaimer](#disclaimer)
+9. [Credits](#credits)
+10. [License](#license)
+11. [Disclaimer](#disclaimer)
 
 ---
 
@@ -60,11 +64,13 @@ Paper money only. Nothing here places real orders.
 - **Testing:** walk-forward, year by year.
 - **Robustness checks:** cost and survivorship stress tests.
 - **Trend filter:** a pre-registered experiment on SPY.
+- **Insider buying:** a pre-registered experiment on officers' and directors' open-market purchases, from SEC
+  filings.
 
 **Overfitting protection.** The test period and a set of held-out stocks are locked away. The only way to see them is
 a `final-test` command that writes every use into a log I can't quietly skip.
 
-It is plain Python with numpy and pandas: about 4,000 lines of code and 1,400 lines of tests (103 tests, ~5 seconds).
+It is plain Python with numpy and pandas: about 4,600 lines of code and 1,600 lines of tests (111 tests, ~5 seconds).
 It runs on Windows and is meant to run on a Raspberry Pi 5 later.
 
 I built it with Claude Code, an AI coding assistant, as a pair programmer. I set the goals, the risk rules and the
@@ -75,8 +81,8 @@ memory: the running log of decisions, results and limitations.
 
 ```mermaid
 flowchart LR
-    A["Market data<br/>Yahoo daily + hourly bars,<br/>past S&P 500 members,<br/>SEC earnings dates, T-bill rates"] --> B["Costs and risk rails<br/>official fees, slippage model,<br/>1% risk per trade, T+1, taxes"]
-    B --> C["Strategies as DNA<br/>ma_cross, dip_buy;<br/>momentum, reversal, drift;<br/>trend filter"]
+    A["Market data<br/>Yahoo daily + hourly bars,<br/>past S&P 500 members,<br/>SEC earnings dates + insider filings,<br/>T-bill rates"] --> B["Costs and risk rails<br/>official fees, slippage model,<br/>1% risk per trade, T+1, taxes"]
+    B --> C["Strategies as DNA<br/>ma_cross, dip_buy;<br/>momentum, reversal, drift;<br/>trend filter, insider buying"]
     C --> D["Backtester<br/>decide at a close,<br/>fill at the next open"]
     D --> E["Evolution<br/>(genetic algorithm)"]
     D --> F["Portfolio research<br/>(walk-forward)"]
@@ -96,6 +102,7 @@ flowchart LR
 | [`agree.py`](supertrader/agree.py) | "Do the seeds agree?": clusters the champions of separate runs, flags outliers, builds a consensus bot. |
 | [`pfdata.py`](supertrader/pfdata.py), [`portfolio.py`](supertrader/portfolio.py), [`pfresearch.py`](supertrader/pfresearch.py), [`pfrobust.py`](supertrader/pfrobust.py) | Portfolio phase: past index members, a multi-stock engine, walk-forward research and stress tests. |
 | [`trend.py`](supertrader/trend.py) | The SPY trend filter and its final test. |
+| [`insider.py`](supertrader/insider.py) | Insider buying: SEC's quarterly Form 4 data, the purchase filter, filing-date timing, point-in-time ticker mapping, fixed-slot strategy, stress test. |
 | [`tradelog.py`](supertrader/tradelog.py) | SQLite log: runs, trades, generations, every trial and every peek. |
 
 ## How I avoided fooling myself
@@ -157,15 +164,15 @@ Backtests lie easily. These are the safeguards, roughly in the order I added the
   so peeks have to be rare. **I have peeked twice in the whole project.**
 
 **9. Pre-registration with commit hashes.**
-For the trend filter I wrote the rule, the trials, the pass/fail criteria and the assumptions into
-[docs/trend-filter-preregistration.md](docs/trend-filter-preregistration.md). I committed it before writing any code.
-The git history shows the order:
+For the trend filter and for insider buying I wrote the rule, the trials, the pass/fail criteria and the assumptions
+into a file ([trend](docs/trend-filter-preregistration.md), [insider](docs/insider-preregistration.md)). I committed
+it before writing any code. The git history shows the order:
 
-| Step | Research period (1994-2015) | Final test (2016-2026) |
-|---|---|---|
-| Rules and criteria committed | [`161f5a6`](../../commit/161f5a6) | [`e7cf978`](../../commit/e7cf978) |
-| Code and tests committed, before any run | [`60c04c4`](../../commit/60c04c4) | [`e4bdbc2`](../../commit/e4bdbc2) |
-| Results | [`c091840`](../../commit/c091840) (PASS) | [`3046d69`](../../commit/3046d69) (FAIL) |
+| Step | Trend filter, research (1994-2015) | Trend filter, final test (2016-2026) | Insider buying, research (2006-2015) |
+|---|---|---|---|
+| Rules and criteria committed | [`161f5a6`](../../commit/161f5a6) | [`e7cf978`](../../commit/e7cf978) | [`a4a0829`](../../commit/a4a0829) |
+| Code and tests committed, before any run | [`60c04c4`](../../commit/60c04c4) | [`e4bdbc2`](../../commit/e4bdbc2) | [`08d3809`](../../commit/08d3809) |
+| Results | [`c091840`](../../commit/c091840) (PASS) | [`3046d69`](../../commit/3046d69) (FAIL) | [`fca971d`](../../commit/fca971d) (FAIL) |
 
 ## Experiments and results
 
@@ -263,6 +270,44 @@ crashes, not higher returns.
 - **Why the pass didn't count for much:** the rule became famous (Faber, 2007) because it dodged 2000-02 and 2008,
   which is exactly my research period. The test period came after it was published.
 
+### 5. Insider buying (pre-registered)
+
+The idea: when a company's officers or directors buy its stock with their own money, research finds the stock tends
+to do better afterward (Lakonishok & Lee 2001; Jeng, Metrick & Zeckhauser 2003; Cohen, Malloy & Pomorski 2012).
+
+**The rule:**
+- **Data:** SEC's bulk Form 4 data, 2006-2015: 102,657 qualifying filings.
+- **Which buys count:** open-market purchases (code P) of at least $10,000 by officers or directors, from original
+  Form 4s only.
+- **Timing:** buy at the open of the second trading day after the filing date. The data has no filing time, so I
+  never assume a filing was public on its own date.
+- **Holding:** 6 months, in 20 fixed slots of 1/20 each; biggest purchase first when slots are scarce.
+- **Universe:** past S&P 500 members on each date, with honest costs and 25% tax at each gain.
+- **Benchmark:** equal weight of the same stocks.
+
+| # | Pre-registered criterion | Insider buys | Equal weight | Result |
+|---|---|---|---|---|
+| 1 | Higher after-tax return | $1,718 | $1,892 | **FAIL** |
+| 2 | Higher Sharpe, and the edge clears the luck bar (0.78 for 21 trials) | 0.43, edge +0.07 | 0.50 | **FAIL** |
+| 3 | Beats equal weight in at least 6 of 10 years | 3 of 10 | | **FAIL** |
+| 4 | Still beats it at double honest costs | $1,695 | $1,889 | **FAIL** |
+| 5 | No single year gives more than half the edge | edges sum to −1.8 points; 2009 alone +31 | | **FAIL** |
+
+- **2008:** the insider portfolio fell 43.9%, against equal weight's 35.7% and SPY's 33.7%. Insiders kept buying
+  stocks that were still falling, so its worst drawdown (63%) was deeper than equal weight's (53%).
+- **Holding 3 months instead of 6 ended at $2,313**, more than equal weight. That's the best of 4 tries chosen after
+  seeing all four, not a finding. It still failed the luck bar, the most-years test and the concentration test.
+- **Survivorship, with a correction made after seeing the first run:**
+  - About 11-26% of the qualifying filings each year are on companies with no free price data, mostly bought or
+    bankrupt. The pre-registered stress test charged them a loss.
+  - My pre-registered formula was flawed. It counted every filing, so a dead company with 10 filings took 10 slots at
+    once. It also added up losses that compound, so the account went below zero.
+  - The report shows the literal result next to a corrected version that I fixed after seeing the first result.
+  - Even corrected, the edge against equal weight falls from −$174 to about −$1,000. The verdict doesn't depend on
+    this test.
+- **Why it probably failed:** research finds the effect is strongest in small companies, and that much of the gain
+  comes before the Form 4 is public. This test used big companies, and bought up to two days after filing.
+
 ### Bugs and loopholes the system caught
 
 | Problem | How it showed up | Fix |
@@ -295,6 +340,8 @@ crashes, not higher returns.
   - On the next ten years it lost to buy & hold on every measure I had committed to in advance.
   - A strategy can fit the history it was discovered on and still fail on what comes next. That's why the test data
     stays locked and peeks are counted.
+- **A famous effect in research isn't automatically a strategy.** Insider buying is well documented, but in big,
+  cheap-to-trade companies, bought after the filing is public and after costs and taxes, it trailed equal weight.
 - **Writing the rules down first changes how you work.** Pre-registering criteria and costs took away my ability to
   move the goalposts after seeing a number, which is the easiest way to fool yourself.
 
@@ -311,6 +358,8 @@ crashes, not higher returns.
   - There are known holes, such as two days in early 2026 that are missing most hourly bars.
   - Some reused tickers can still pull in another company's prices.
 - **Earnings dates** come from SEC 8-K filings, only for companies in the SEC's current ticker list.
+- **Insider filings** carry a filing date but no time, and a ticker symbol typed by the filer. The SEC bulk data
+  starts in 2006.
 
 **Costs and fills:**
 - **The slippage model** is a heuristic, not calibrated on real fills.
@@ -332,6 +381,8 @@ crashes, not higher returns.
 - **Thresholds are judgment calls**, such as the clustering tolerance, what counts as an outlier, and the luck-bar
   formula.
 - **Small samples.** One ~10-month hourly test period, one 10-year trend test.
+- **Post-hoc fixes are labeled.** One pre-registered formula (the insider stress test) had to be corrected after the
+  first run. The report shows both versions.
 
 The full list, with numbers, is in [CLAUDE.md](CLAUDE.md) under "Known limitations".
 
@@ -347,22 +398,24 @@ python -m venv .venv && source .venv/Scripts/activate && pip install -r requirem
 python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
 ```
 
-**Your risk rules.**
-- The backtester reads `trader/config.json`. It's gitignored because it can hold personal details.
-- I create it with my `trader-setup` skill for Claude Code (a guided wizard), or you can write it by hand. The four
-  required fields are below; other settings fall back to defaults in [rails.py](supertrader/rails.py):
+**Your risk rules.** The backtester reads `trader/config.json`. It's gitignored because it holds your email. Start from
+the example:
 
-```json
-{"budget": 1000, "max_loss_per_trade_usd": 10, "max_daily_loss_usd": 30, "max_trades_per_day": 3, "paper": true}
+```bash
+cp trader/config.example.json trader/config.json   # then edit it
 ```
 
-- `pf-download` also needs a `sec_user_agent` field. Per the SEC's rules it holds your name and email; it is sent
-  only to the SEC.
+- **Required fields:** `budget`, `max_loss_per_trade_usd`, `max_daily_loss_usd`, `max_trades_per_day`. The rest
+  fall back to defaults in [rails.py](supertrader/rails.py).
+- **`sec_user_agent`:** only needed by the SEC downloads (`pf-download`, `insider-download`). The SEC requires your
+  name and email in it; it's sent only to sec.gov and never printed.
+- **Optional wizard:** I fill this file with my own `trader-setup` skill for Claude Code, but editing it by hand
+  works the same.
 
 **Commands.** The data cache isn't in the repo, so download first.
 
 ```bash
-python -m pytest                                # all 103 tests (~5 s)
+python -m pytest                                # all 111 tests (~5 s); needs no data or config
 python -m supertrader download                  # hourly + daily bars for the 40-ticker basket
 python -m supertrader backtest --strategy ma_cross   # one strategy with default genes, training period only
 python -m supertrader evolve --generations 20   # a short evolution run (~30 s): training + validation report
@@ -374,7 +427,11 @@ python -m supertrader pf-research               # walk-forward report on 2002-20
 python -m supertrader pf-robustness             # cost sensitivity + survivorship stress test
 python -m supertrader trend-download            # T-bill rates from FRED
 python -m supertrader trend                     # the pre-registered trend filter on 1994-2015
+python -m supertrader insider-download          # SEC's quarterly Form 4 data, 2006-2015 (40 files, ~0.5 GB)
+python -m supertrader insider                   # the pre-registered insider-buying experiment on 2006-2015
 ```
+
+`pf-research`, `pf-robustness` and `insider` need `pf-download` first.
 
 **Peek commands.** These open the test period and are each logged as a peek. Use them rarely:
 
@@ -404,12 +461,13 @@ pip install -r requirements-docs.txt && python docs/make_charts.py
 - the backtester (Part 1);
 - the genetic algorithm with overfitting protection (Part 2);
 - the portfolio research phase with its stress tests;
-- the trend filter with its final test.
+- the trend filter with its final test;
+- the insider-buying experiment (research period only: it never earned a final test).
 
 **Results:**
 - No strategy has passed a final test.
 - Two peeks used in total.
-- 17 strategy trials counted against the luck bar.
+- 21 strategy trials counted against the luck bar.
 
 **Next:**
 - **Part 3, neuroevolution (NEAT):** let evolution design the strategy's structure, not just tune numbers. This
@@ -417,6 +475,48 @@ pip install -r requirements-docs.txt && python docs/make_charts.py
 - **Accept the benchmark:** equal-weight or SPY buy & hold is the bar any future idea has to beat after costs.
 - **Later:** a profit-and-loss dashboard, and a paper-only bot running 24/7 on a Raspberry Pi 5, only if something
   ever earns it.
+
+## Credits
+
+**Code and data I built on:**
+- **[day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill)** by Jake Schincariol (MIT License): I
+  ported its Yahoo data rules, position sizing and risk checks into this project. See
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **[fja05680/sp500](https://github.com/fja05680/sp500)** by Farrell J. Aultman (MIT License): historical S&P 500
+  membership. It's downloaded at run time, not stored here.
+- **[SEC EDGAR](https://www.sec.gov/edgar)** (U.S. government data):
+  - 8-K earnings dates;
+  - the [Insider Transactions Data Sets](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets);
+  - downloaded under the SEC's fair-access rules (a declared User-Agent, slow requests).
+- **Yahoo Finance:** daily and hourly price bars through its free, unofficial chart endpoint. No Yahoo data is stored
+  in this repository; you download it yourself, for personal research.
+- **[FRED](https://fred.stlouisfed.org/series/DTB3)** (Federal Reserve Bank of St. Louis): 3-month T-bill rates.
+- **Python libraries:** numpy, pandas, pytest; matplotlib for the charts.
+
+**Research cited:**
+
+*Costs:*
+- Bessembinder (2003), trading costs after decimalization.
+- Angel, Harris & Spatt (2011, 2015), *Equity Trading in the 21st Century*.
+- Hagströmer (2021), bias in effective bid-ask spreads.
+- Greenwood & Sammon (2022), the disappearing index effect.
+- Chen & Velikov (2023), anomaly returns after costs.
+- Novy-Marx & Velikov (2016), *A Taxonomy of Anomalies and Their Trading Costs*.
+
+*Delisting returns:* Shumway (1997); Shumway & Warther (1999).
+
+*Trend filter:* Faber (2007), *A Quantitative Approach to Tactical Asset Allocation*.
+
+*Insider trading:*
+- Lakonishok & Lee (2001).
+- Jeng, Metrick & Zeckhauser (2003).
+- Cohen, Malloy & Pomorski (2012), *Decoding Inside Information*.
+
+*Luck bar:* the expected maximum of N random Sharpe ratios.
+
+## License
+
+[MIT](LICENSE). Data you download with this code stays under its providers' terms.
 
 ## Disclaimer
 

@@ -62,8 +62,8 @@ def make_rails(cfg, pct=None):
 
 def load_rails(pct=None, path=os.path.join("trader", "config.json")):
     if not os.path.exists(path):
-        raise SystemExit(f"{path} not found. Run /trader-setup in Claude Code to create it "
-                         "(or copy ~/.claude/skills/trader-budget/config.example.json there and edit it).")
+        raise SystemExit(f"{path} not found. Copy trader/config.example.json to {path} and edit it "
+                         "(or run /trader-setup in Claude Code).")
     with open(path, encoding="utf-8") as fh:
         return make_rails(json.load(fh), pct)
 

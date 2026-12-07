@@ -1,0 +1,9 @@
+{
+  "paper": true,
+  "budget": 1000,
+  "max_loss_per_trade_usd": 10,
+  "max_daily_loss_usd": 30,
+  "max_trades_per_day": 3,
+  "pdt_guard": false,
+  "sec_user_agent": "REPLACE with your name and email address (SEC requires it; only sent to sec.gov)"
+}

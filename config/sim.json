@@ -104,6 +104,19 @@
                 "nearby": [{"hold_days": 20}, {"hold_days": 40}, {"k": 5}, {"k": 20}]}
     }
   },
+  "insider": {
+    "_how": "Insider buying (supertrader/insider.py, `insider-download`, `insider`). PRE-REGISTERED 2026-12-07 before any insider code or result existed: see docs/insider-preregistration.md. Never change after results.",
+    "first_year": 2006,
+    "last_year": 2015,
+    "data_url": "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/{year}q{quarter}_form345.zip",
+    "min_usd": 10000,
+    "exclude_titles": "pref|note|debenture|warrant|right|unit|option|bond",
+    "cluster_days": 30,
+    "textbook": {"hold_days": 126, "k": 20, "cluster": 1},
+    "nearby": [{"hold_days": 63}, {"hold_days": 252}, {"cluster": 2}],
+    "criteria": {"min_years": 6, "max_year_share": 0.5, "cost_mult": 2},
+    "delisting_returns": [-0.30, -1.0]
+  },
   "trend": {
     "_how": "SPY trend filter (supertrader/trend.py, `trend` command). PRE-REGISTERED 2026-12-06 before any trend code or result existed: see docs/trend-filter-preregistration.md. Never change after results; a changed rule is a new trial.",
     "ticker": "SPY",

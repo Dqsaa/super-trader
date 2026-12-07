@@ -8,8 +8,9 @@ Read this file first on any new machine: it is the project's memory.
 - **Part 2** (done): genetic algorithm over a population of strategies (kill losers, breed winners).
 - **Portfolio research** (2026-12-06, first pass done): textbook portfolio strategies (momentum, short-term reversal,
   post-earnings drift) on past S&P 500 members, walk-forward, no evolution. See "Portfolio research" below.
-- **Trend filter** (2026-12-06, done): SPY above its 10-month average = hold SPY, else cash; aimed at smaller crashes.
-  Pre-registered in `docs/trend-filter-preregistration.md` before any code or result. See "Trend filter" below.
+- **Trend filter** (2026-12-06/07, done): SPY above its 10-month average = hold SPY, else cash; aimed at smaller crashes.
+  Pre-registered in `docs/trend-filter-preregistration.md` before any code or result. Passed research (1994-2015),
+  FAILED the logged final test (2016-10 to 2026-12, 0 of 4 criteria). See "Trend filter" below.
 - **Part 3** (later): neuroevolution (NEAT) so bots can find new patterns.
 - **Later**: P&L dashboard; the champion paper-trades live 24/7 on a Raspberry Pi 5 (64-bit Linux, ARM, over SSH).
   Heavy evolution runs on the PC (Ryzen 7 5800X, 16 threads, 32 GB RAM, Windows 11).
@@ -54,13 +55,13 @@ Read this file first on any new machine: it is the project's memory.
 | `supertrader/portfolio.py` | portfolio engine (`backtest`: decide at a close, sells then settled-cash buys at the next open, T+1, costs, fractional, 20% cap, $5 min order, window end sells all), strategies `Momentum`, `Reversal`, `Drift`, benchmark `BuyHold`, `view` (research copy without test days / held-out stocks) |
 | `supertrader/pfresearch.py` | yearly walk-forward (textbook + walk-forward pick), benchmarks (SPY, equal weight), combined summary, 2008, nearby settings, luck bar, coverage, the research report; `final_test_text` |
 | `supertrader/pfrobust.py` | robustness checks: cost sensitivity (flat cost per side, honest-by-era levels, break-even vs equal weight) and the reversal survivorship stress test (missing index exits, delisting returns) |
-| `supertrader/trend.py` | SPY trend filter: month-end SMA signal, one compounding cash account (T+1, $4,000 order cap, tax at each sale with loss carryforward, optional T-bill interest), periods, whipsaws, the pre-registered criteria, report; FRED T-bill download (`data/cache/tbill_DTB3.csv`) |
-| `docs/trend-filter-preregistration.md` | the trend filter's rule, 3 trials, four pass/fail criteria and assumptions, committed (161f5a6) before any code or result |
+| `supertrader/trend.py` | SPY trend filter: month-end SMA signal, one compounding cash account (T+1, $4,000 order cap, tax at each sale with loss carryforward, optional T-bill interest), periods, whipsaws, the pre-registered criteria, report; FRED T-bill download (`data/cache/tbill_DTB3.csv`); `final_test` + `final_test_text` (the only code that loads SPY's test period) |
+| `docs/trend-filter-preregistration.md` | the trend filter's rule, 3 trials, four pass/fail criteria and assumptions, committed (161f5a6) before any code or result; "Final test" section (test-period criteria) committed (e7cf978) before the final-test code |
 | `config/sim.json` | fees (with sources + date checked), slippage, settlement/tax/flat_by/fractional switches (with Alpaca's fractional rules), loss rails as % of budget, evolution settings, basket, holdout, train_frac; `portfolio` (incl. robustness costs) and `trend` (pre-registered) sections |
 | `data/runs/<run id>/` | one evolution run: `checkpoint.json`, `generations.csv`, `hall_of_fame.json`, `summary.txt` (train/val), `final_test_<n>.txt` (gitignored). A `--seeds` batch (or `compare`) also writes `data/runs/<batch>-seeds.txt` and `<batch>-consensus.json` (the consensus bots `final-test --consensus` reads) |
-| `data/runs/portfolio-research-<time>.txt` | each `pf-research` report (gitignored); `portfolio-<strategy>-<settings>-final_test_<n>.txt` for portfolio peeks; `portfolio-robustness-<time>.txt`; `trend-filter-<time>.txt` |
+| `data/runs/portfolio-research-<time>.txt` | each `pf-research` report (gitignored); `portfolio-<strategy>-<settings>-final_test_<n>.txt` for portfolio peeks; `portfolio-robustness-<time>.txt`; `trend-filter-<time>.txt`; `trend-months=10-final_test_<n>.txt` (trend peeks) |
 | `trader/config.json` | the user's risk rails (gitignored; recreate with `/trader-setup` on each machine) |
-| `tests/` | cost math, lookahead, rails, gap fills, same-bar worst case, take-profit off, settlement, fractional shares, trade log; evolution (gene ranges, reproducibility, no test/holdout leak, train-only fitness, resume, Ctrl+C, old checkpoints); agreement (clusters, outliers, consensus, nudges, report uses training data only); fitness v3 (R cap, penalty, window scaling, v2 still loads, no mixing); exposure + B&H drawdown; backtest hides test/holdout unless `--peek` (logged); final-test of a consensus bot; portfolio (no lookahead, fills at next open, rebalance diffs + 20% cap + $5 minimum, T+1, costs on flat prices, benchmark fairness, delisting, research never sees test/held-out data, walk-forward pick uses the past, peek logged, EDGAR parsing, ticker-reuse rule, held-out rule); trend filter (month-end rule never looks ahead, next-open fills, tax only at the end for B&H and at each gain for the filter with loss carryforward, cash interest uses yesterday's rate and is taxed, order cap + T+1, whipsaws, criteria, 3 trials recorded, no data past the research years) |
+| `tests/` | cost math, lookahead, rails, gap fills, same-bar worst case, take-profit off, settlement, fractional shares, trade log; evolution (gene ranges, reproducibility, no test/holdout leak, train-only fitness, resume, Ctrl+C, old checkpoints); agreement (clusters, outliers, consensus, nudges, report uses training data only); fitness v3 (R cap, penalty, window scaling, v2 still loads, no mixing); exposure + B&H drawdown; backtest hides test/holdout unless `--peek` (logged); final-test of a consensus bot; portfolio (no lookahead, fills at next open, rebalance diffs + 20% cap + $5 minimum, T+1, costs on flat prices, benchmark fairness, delisting, research never sees test/held-out data, walk-forward pick uses the past, peek logged, EDGAR parsing, ticker-reuse rule, held-out rule); trend filter (month-end rule never looks ahead, next-open fills, tax only at the end for B&H and at each gain for the filter with loss carryforward, cash interest uses yesterday's rate and is taxed, order cap + T+1, whipsaws, criteria, 3 trials recorded, no data past the research years; final test starts at the test start in the last month-end position, never trades before it, logged as one peek) |
 
 ## How to run
 Setup (Windows, Git Bash):
@@ -97,6 +98,7 @@ python -m supertrader pf-final-test momentum       # THE ONLY way to see a portf
 python -m supertrader pf-final-test drift --settings k=20   # a nearby setting instead of the textbook one
 python -m supertrader trend-download               # T-bill rates from FRED (cash-interest check of the trend filter)
 python -m supertrader trend                        # the pre-registered SPY trend filter on 1994-2015 (research only, no peek)
+python -m supertrader trend-final-test             # THE ONLY way to see the trend filter's test period; logged as a peek (done once: #2)
 ```
 Evolution options: `--population` (200), `--generations` (50, or no limit with `--hours`), `--hours` (total, split
 evenly between seeds), `--seed` (42), `--seeds` (1), `--bars` (hourly/daily), `--workers` (default `evolution.workers` in
@@ -290,6 +292,10 @@ Trend filter (2026-12-06)
 - Small sample: two crashes decide the result; 9 of the 10-month rule's 12 exits were whipsaws.
 - SPY's rows after 2015 are read from disk and dropped right away (like the portfolio phase's view).
 - pf_trials: 'trend' months=10/8/12 are kind 'strategy' (count 14 -> 17); cost/T-bill variants are 'robustness' (+9 -> 39).
+- Final test: 0.03% per side for 2016-2026 (continuing 2010-15; pessimistic for SPY). The 10-month average at the test
+  start uses month-end closes from before it (known at the time). The test period overlaps nothing in research, but
+  2016-01..2016-10-03 is used only to warm up the average. One 10-year period with one slow bear (2022), one fast crash
+  (2020) and a sharp dip (2018): still a small sample, in the other direction.
 
 ## Status / next steps
 - 2026-12-04: Part 1 done. 32 tests pass. Data for 40 tickers cached; ma_cross/dip_buy backtests run on 1h and 1d.
@@ -365,9 +371,15 @@ Trend filter (2026-12-06)
   (2010-15). All four criteria PASS; also for 8/12 months, harsh costs and T-bill cash (with T-bill interest the
   after-tax totals are about even: $4,762 vs $4,796). Luck bar 0.51 (17 trials, 22 years); the 14-year bar is now
   0.64. Peek count still 1.
-- Next: (T) trend filter: it earned a peek. A `trend-final-test` command (logged like pf-final-test, textbook
-  10-month rule only, same criteria on 2016-10-04 onwards) doesn't exist yet: build it, then the user decides whether
-  to spend the peek. (0) portfolio phase: no strategy earned a peek (robustness checks agree). Options: a cheaper-to-trade variant (e.g. momentum with a
+- 2026-12-07: `trend-final-test` built after its criteria were pre-registered (e7cf978) and committed (e4bdbc2), run
+  ONCE: peek #2. 103 tests pass. Test 2016-10-04..2026-12-04, cash 0%, 25% tax, 0.03% cost, 10-month rule vs SPY
+  buy & hold: after tax $1,717 vs $2,989 (before tax $2,023 vs $3,652), max DD 23.7% vs 31.6% (needed <= 22.1%),
+  annualized return/maxDD 0.230 vs 0.360, Sharpe 0.66 vs 0.84, 2022 -20.1% vs -17.4%: FAIL on all four criteria,
+  also with T-bill cash and with no taxes. 21 switches, 10 of 10 exits whipsaws (2018, 2019, 2022 x2, 2023, 2025,
+  2026...). March 2020 went better than expected (out at the 2020-03-02 open after February's drop: -10.8% vs -31.6%
+  from the 2020-02-19 peak) but the June re-entry at a higher price missed part of the rebound. Verdict: the research
+  pass didn't hold after the rule was published; don't trade it, and don't tweak it on these results.
+- Next: (0) portfolio phase: no strategy earned a peek (robustness checks agree). Options: a cheaper-to-trade variant (e.g. momentum with a
   turnover buffer: only replace a holding when it falls well out of the top k) counts as a new trial; or accept that
   equal-weight buy & hold of the universe is the bar to beat. (1) overnight v3 batches with the wider ranges: `python -m supertrader evolve --seeds 10 --population 1000
   --hours 4 --workers 8 && python -m supertrader evolve --seeds 10 --population 1000 --hours 4 --bars daily

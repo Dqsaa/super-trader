@@ -59,8 +59,8 @@ Read this file first on any new machine: it is the project's memory.
 | `supertrader/pfrobust.py` | robustness checks: cost sensitivity (flat cost per side, honest-by-era levels, break-even vs equal weight) and the reversal survivorship stress test (missing index exits, delisting returns) |
 | `supertrader/trend.py` | SPY trend filter: month-end SMA signal, one compounding cash account (T+1, $4,000 order cap, tax at each sale with loss carryforward, optional T-bill interest), periods, whipsaws, the pre-registered criteria, report; FRED T-bill download (`data/cache/tbill_DTB3.csv`); `final_test` + `final_test_text` (the only code that loads SPY's test period) |
 | `supertrader/insider.py` | insider buying: SEC quarterly Form 4 data sets (`data/cache/insider/`, parsed to `purchases.csv`), `qualify` (code P, officers/directors, >= $10k, originals only), `decision_days` (2nd trading day after the filing date), `map_filings` (point-in-time symbol -> membership, CIK check, missing/hidden), `cluster_filter`, `Insider` fixed-slot strategy, `YearlyEW`, criteria, survivorship stress, report. `qualify` + `decision_days` are pure so a daily live job could reuse them |
-| `docs/insider-preregistration.md` | insider rule, 4 trials, 5 criteria, stress test; committed (a4a0829) before code (08d3809) or results |
-| `docs/trend-filter-preregistration.md` | the trend filter's rule, 3 trials, four pass/fail criteria and assumptions, committed (161f5a6) before any code or result; "Final test" section (test-period criteria) committed (e7cf978) before the final-test code |
+| `docs/insider-preregistration.md` | insider rule, 4 trials, 5 criteria, stress test; committed (392bd92) before code (d1805e3) or results |
+| `docs/trend-filter-preregistration.md` | the trend filter's rule, 3 trials, four pass/fail criteria and assumptions, committed (c97b054) before any code or result; "Final test" section (test-period criteria) committed (04a864c) before the final-test code |
 | `README.md` | the public overview (for admissions readers, recruiters, programmers): summary, safeguards, results tables, lessons, limitations, how to run. Numbers only from existing results |
 | `docs/make_charts.py` | rebuilds `docs/evolution.png`, `docs/trend.png`, `docs/costs.png` from saved results (research data only; needs `requirements-docs.txt` = matplotlib, not needed by the system itself) |
 | `config/sim.json` | fees (with sources + date checked), slippage, settlement/tax/flat_by/fractional switches (with Alpaca's fractional rules), loss rails as % of budget, evolution settings, basket, holdout, train_frac; `portfolio` (incl. robustness costs) and `trend` (pre-registered) sections |
@@ -263,7 +263,7 @@ Portfolio research (2026-12-06)
 - T+1: a rebalance sells at the next open and buys with settled cash, the rest a day later, so weekly reversal
   enters a day late (real for a cash account; the effect decays within days).
 - Robustness (pf-robustness): honest costs per side by era (2002-03 0.10%, 2004-07 0.05%, 2008-09 0.10%, 2010-15
-  0.03%; sources in config/sim.json) were fixed and committed (b398107) BEFORE the check ran. They are averages for
+  0.03%; sources in config/sim.json) were fixed and committed (85cbf8b) BEFORE the check ran. They are averages for
   S&P 500 stocks; reversal buys the week's biggest losers, which trade at wider spreads (Chen & Velikov 2023: ~4x the
   median), so "honest x2" is the fairer guess for reversal (a caveat noticed after seeing results). Flat costs ignore
   market impact (fine at $1,000). Fees still round up per order (~0.03% of a $90 sale), which matters at 0.02%.
@@ -387,7 +387,7 @@ Insider buying (2026-12-07)
   +$1,525 (-55%), +$854 (-100%). Honest costs AND realistic survivorship: +$553 vs EW over 14 years, beat EW in 5/14
   years; 2008-2009 alone +$689, the other 12 years -$136; at 2x honest costs -$127. Verdict: no dependable edge.
   Peek count still 1.
-- 2026-12-06 (late): trend filter, pre-registered (161f5a6) before code (60c04c4) or results. 101 tests pass.
+- 2026-12-06 (late): trend filter, pre-registered (c97b054) before code (52d94c5) or results. 101 tests pass.
   Research 1994-2015, one compounding $1,000 account, honest costs, cash 0%, 25% tax at each gain. 10-month filter vs
   SPY buy & hold: after tax $4,266 vs $4,743 (before tax $6,350 vs $5,990: taxes at each sale flip it), max DD 18.5%
   vs 53.8%, annualized return/maxDD 0.368 vs 0.136, Sharpe 0.76 vs 0.53, invested 69%, 25 switches, 9 of 12 exits
@@ -395,7 +395,7 @@ Insider buying (2026-12-07)
   (2010-15). All four criteria PASS; also for 8/12 months, harsh costs and T-bill cash (with T-bill interest the
   after-tax totals are about even: $4,762 vs $4,796). Luck bar 0.51 (17 trials, 22 years); the 14-year bar is now
   0.64. Peek count still 1.
-- 2026-12-07: `trend-final-test` built after its criteria were pre-registered (e7cf978) and committed (e4bdbc2), run
+- 2026-12-07: `trend-final-test` built after its criteria were pre-registered (04a864c) and committed (0d877e7), run
   ONCE: peek #2. 103 tests pass. Test 2016-10-04..2026-12-04, cash 0%, 25% tax, 0.03% cost, 10-month rule vs SPY
   buy & hold: after tax $1,717 vs $2,989 (before tax $2,023 vs $3,652), max DD 23.7% vs 31.6% (needed <= 22.1%),
   annualized return/maxDD 0.230 vs 0.360, Sharpe 0.66 vs 0.84, 2022 -20.1% vs -17.4%: FAIL on all four criteria,
@@ -410,7 +410,7 @@ Insider buying (2026-12-07)
   B&H +$1,137, "split"; not final-tested.
 - 2026-12-07: README.md + 3 charts (docs/make_charts.py; matplotlib in requirements-docs.txt). Nothing re-run on hidden
   data: peek count still 2, pf_trials still 17 strategy / 39 robustness. 103 tests pass.
-- 2026-12-07: insider buying, pre-registered (a4a0829) before code (08d3809) or results. 111 tests pass. 102,657
+- 2026-12-07: insider buying, pre-registered (392bd92) before code (d1805e3) or results. 111 tests pass. 102,657
   qualifying filings (all US issuers) 2006-2015; at S&P 500 members 332-1,107 a year, ~40 per year get a slot (20 slots
   x ~2 turns). Textbook (hold 126 days, 20 slots), honest costs, 25% tax at each gain: after tax $1,718 vs equal weight
   $1,892 and SPY $1,673; Sharpe 0.43 vs 0.50 (edge +0.07, luck bar 0.78 for 21 trials over 10 years); beat equal weight
@@ -423,6 +423,11 @@ Insider buying (2026-12-07)
   Audit of all files in every commit: no email, name, secret, absolute path, data cache, SQLite file or
   trader/config.json was ever committed; largest file is a 100 KB chart. All commits' author email is the user's
   personal Gmail (decision on noreply email / history rewrite left to the user). Fresh clone + venv + pytest: 111 pass.
+- 2026-12-07: history rewritten with git filter-repo: author/committer email on all 25 commits changed from the
+  personal Gmail to 94066214+Dqsaa@users.noreply.github.com (dates, order, messages and file contents unchanged, checked
+  against a backup bundle); every hash cited in README.md, CLAUDE.md and the pre-registration docs updated to the new
+  hashes. Older file versions inside the history still cite the pre-rewrite hashes. This repo's git config now uses the
+  noreply email, so new commits don't bring the Gmail back.
 - Next: (0) portfolio phase: no strategy earned a peek (robustness checks agree). Options: a cheaper-to-trade variant (e.g. momentum with a
   turnover buffer: only replace a holding when it falls well out of the top k) counts as a new trial; or accept that
   equal-weight buy & hold of the universe is the bar to beat. (1) overnight v3 batches with the wider ranges: `python -m supertrader evolve --seeds 10 --population 1000

@@ -126,7 +126,7 @@ Changing the rule after seeing results, other assets, leverage, final-test.
 
 # Final test: pre-registration
 
-Written and committed on 2026-12-07, after the research result (PASS, commit c091840) and BEFORE any
+Written and committed on 2026-12-07, after the research result (PASS, commit 32a769a) and BEFORE any
 `trend-final-test` code existed or any test-period number was seen. Numbers in `config/sim.json` under
 `"trend" -> "final_test"`. The test runs once and is logged as a peek (SQLite `evo_final_tests`).
 

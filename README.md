@@ -125,7 +125,7 @@ Backtests lie easily. These are the safeguards, roughly in the order I added the
 **3. Pessimistic slippage, and honest costs fixed before running.**
 - The default slippage model is harsh on purpose.
 - For the robustness checks I took cost levels by era from published research (Bessembinder 2003; Angel, Harris &
-  Spatt; Hagströmer 2021) and committed them ([`b398107`](../../commit/b398107)) before running the checks, so I
+  Spatt; Hagströmer 2021) and committed them ([`85cbf8b`](../../commit/85cbf8b)) before running the checks, so I
   couldn't pick the level that flattered a strategy.
 
 **4. The boring details that change results.**
@@ -170,9 +170,9 @@ it before writing any code. The git history shows the order:
 
 | Step | Trend filter, research (1994-2015) | Trend filter, final test (2016-2026) | Insider buying, research (2006-2015) |
 |---|---|---|---|
-| Rules and criteria committed | [`161f5a6`](../../commit/161f5a6) | [`e7cf978`](../../commit/e7cf978) | [`a4a0829`](../../commit/a4a0829) |
-| Code and tests committed, before any run | [`60c04c4`](../../commit/60c04c4) | [`e4bdbc2`](../../commit/e4bdbc2) | [`08d3809`](../../commit/08d3809) |
-| Results | [`c091840`](../../commit/c091840) (PASS) | [`3046d69`](../../commit/3046d69) (FAIL) | [`fca971d`](../../commit/fca971d) (FAIL) |
+| Rules and criteria committed | [`c97b054`](../../commit/c97b054) | [`04a864c`](../../commit/04a864c) | [`392bd92`](../../commit/392bd92) |
+| Code and tests committed, before any run | [`52d94c5`](../../commit/52d94c5) | [`0d877e7`](../../commit/0d877e7) | [`d1805e3`](../../commit/d1805e3) |
+| Results | [`32a769a`](../../commit/32a769a) (PASS) | [`367137c`](../../commit/367137c) (FAIL) | [`48b27b0`](../../commit/48b27b0) (FAIL) |
 
 ## Experiments and results
 

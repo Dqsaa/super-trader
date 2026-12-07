@@ -61,7 +61,7 @@ that most of the gain comes before the Form 4 is public. So a weak result in thi
 - **Duplicates:** a stock already held isn't bought again (no top-up, no extension).
 - **Existing portfolio risk rules:** long only, settled cash only (T+1), $5 minimum, $4,000 maximum order, fractional
   shares, no stop-loss.
-- **Costs:** honest by era (`portfolio.robustness.honest_costs`, committed in b398107 before any result): 0.05%
+- **Costs:** honest by era (`portfolio.robustness.honest_costs`, committed in 85cbf8b before any result): 0.05%
   (2006-07), 0.10% (2008-09), 0.03% (2010-15) per side, plus SEC/TAF/CAT fees.
 - **Taxes:** 25% at each sale with a gain, after losses carried forward (average cost per stock). No refund for
   losses left at the end.

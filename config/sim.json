@@ -83,6 +83,18 @@
     "benchmark_scale": 100,
     "decide_years": 5,
     "last_research_year": 2015,
+    "robustness": {
+      "_how": "pf-robustness. Cost levels = flat slippage per side (SEC/TAF/CAT fees still charged on top); 'none' = no slippage and no fees. honest_costs were chosen from published research BEFORE running the cost check (2026-12-06), not from results.",
+      "cost_levels_pct": [0.02, 0.05, 0.1, 0.25],
+      "honest_costs": [
+        {"from": 2002, "to": 2003, "pct": 0.10, "why": "Bessembinder (2003, JFQA): right after decimalization, volume-weighted effective spreads averaged 0.33% (round trip) across NYSE/Nasdaq; large caps ~4.7 cents/share. S&P 500 members are the cheaper end, equal weighting tilts to its smaller names, fills at the open: ~0.10% per side."},
+        {"from": 2004, "to": 2007, "pct": 0.05, "why": "Spreads kept falling through Reg NMS (Angel, Harris & Spatt 2011/2015; Greenwood & Sammon 2022: value-weighted effective spreads ~60bp in 1993 down to ~6bp)."},
+        {"from": 2008, "to": 2009, "pct": 0.10, "why": "Spreads spiked with volatility in the financial crisis (Angel, Harris & Spatt 2011)."},
+        {"from": 2010, "to": 2015, "pct": 0.03, "why": "High-volume stocks quoted at 1-2 bps (Angel, Harris & Spatt 2011); S&P 500 effective spread 1.3-1.5 bps dollar-weighted in Dec 2015 (Hagstromer 2021, JFE). Equal weighting and opening fills: ~0.03% per side."}
+      ],
+      "delisting_returns": [-0.30, -0.55, -1.0],
+      "_delisting_returns": "-30%: Shumway (1997, JF), average return of NYSE/AMEX stocks delisted for performance reasons. -55%: Shumway & Warther (1999), Nasdaq. -100%: the upper bound (worthless)."
+    },
     "strategies": {
       "momentum": {"first_test_year": 2002, "textbook": {"lookback_months": 12, "skip_months": 1, "k": 10},
                    "nearby": [{"lookback_months": 6}, {"lookback_months": 9}, {"k": 5}, {"k": 20}]},
